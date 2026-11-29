@@ -371,8 +371,8 @@ def _write_embedded_settings(
     return settings_path
 
 
-def _start_embedded_searxng(host: str, port: int) -> None:
-    """Start the real SearXNG WSGI app and wait until it is healthy."""
+def _start_embedded_searxng(host: str, port: int) -> str:
+    """Start the real SearXNG WSGI app and return its bound URL."""
     import atexit
     import shutil
     import tempfile
@@ -391,6 +391,7 @@ def _start_embedded_searxng(host: str, port: int) -> None:
     from werkzeug.serving import make_server
 
     httpd = make_server(host, port, app, threaded=True)
+    bound_port = httpd.server_port
     server_thread = threading.Thread(
         target=httpd.serve_forever,
         name="embedded-searxng",
@@ -406,7 +407,7 @@ def _start_embedded_searxng(host: str, port: int) -> None:
 
     atexit.register(_stop_server)
 
-    url = f"http://{host}:{port}"
+    url = f"http://{host}:{bound_port}"
     deadline = _time.monotonic() + 30
     last_error = None
     while _time.monotonic() < deadline:
@@ -416,7 +417,7 @@ def _start_embedded_searxng(host: str, port: int) -> None:
             with urllib.request.urlopen(url + "/healthz", timeout=1) as response:
                 if response.status == 200:
                     logger.info("Embedded SearXNG server ready at %s", url)
-                    return
+                    return url
         except Exception as exc:  # pylint: disable=broad-except
             last_error = exc
         _time.sleep(0.1)
@@ -482,8 +483,11 @@ def main() -> None:
     parser.add_argument(
         "--sxng-port",
         type=int,
-        default=11888,
-        help="Port for embedded SearXNG server (default: 11888).",
+        default=0,
+        help=(
+            "Port for embedded SearXNG server. Use 0 for an available "
+            "OS-assigned port (default: 0)."
+        ),
     )
     parser.add_argument(
         "--sxng-host",
@@ -577,7 +581,7 @@ def main() -> None:
     # MCP HTTP server or the placeholder compatibility ASGI app.
     if args.embedded:
         logger.info("Starting embedded SearXNG server in-process...")
-        _start_embedded_searxng(args.sxng_host, args.sxng_port)
+        searxng_url = _start_embedded_searxng(args.sxng_host, args.sxng_port)
 
     # Create search port and MCP server
     search_port = KonnekSearchPort(instance_url=searxng_url)
