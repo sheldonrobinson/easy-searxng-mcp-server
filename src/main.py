@@ -132,18 +132,48 @@ WEB_SEARCH_TOOL = Tool(
 # ---------------------------------------------------------------------------
 
 class KonnekSearchPort(SearchPort):
-    """SearchPort that delegates to an HttpSearchAdapter."""
+    """SearchPort that delegates to an HttpSearchAdapter.
 
-    def __init__(self, instance_url: str):
+    Embedded mode can provide the instance URL after MCP initialization so
+    slow SearXNG imports do not block the stdio handshake.
+    """
+
+    def __init__(self, instance_url: Optional[str] = None):
+        self._adapter: Optional[HttpSearchAdapter] = None
+        self._startup_error: Optional[Exception] = None
+        self._ready = threading.Event()
+        if instance_url is not None:
+            self.set_instance_url(instance_url)
+
+    def set_instance_url(self, instance_url: str) -> None:
+        """Mark the backend ready and route searches to its bound URL."""
         self._adapter = HttpSearchAdapter(
             instance_url=instance_url,
             timeout=30,
         )
+        self._ready.set()
+
+    def set_startup_error(self, error: Exception) -> None:
+        """Release waiting searches with an actionable startup failure."""
+        self._startup_error = error
+        self._ready.set()
+
+    async def _get_adapter(self) -> HttpSearchAdapter:
+        while not self._ready.is_set():
+            await asyncio.sleep(0.05)
+        if self._startup_error is not None:
+            raise SearchError(
+                f"Embedded SearXNG startup failed: {self._startup_error}"
+            ) from self._startup_error
+        if self._adapter is None:  # Defensive: ready requires a URL or error.
+            raise SearchError("SearXNG backend is not configured")
+        return self._adapter
 
     async def search(
         self, query: SearchQuery, parameters: SearchParameters
     ):
-        result = await self._adapter.search(query, parameters)
+        adapter = await self._get_adapter()
+        result = await adapter.search(query, parameters)
         config = TavilyAdapter.get_tavily_config()
         if (
             not result.results
@@ -189,7 +219,8 @@ class KonnekSearchPort(SearchPort):
         )
 
     async def close(self):
-        await self._adapter.close()
+        if self._adapter is not None:
+            await self._adapter.close()
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +458,29 @@ def _start_embedded_searxng(host: str, port: int) -> str:
     ) from last_error
 
 
+def _start_embedded_searxng_async(
+    host: str, port: int, search_port: KonnekSearchPort
+) -> threading.Thread:
+    """Start embedded SearXNG without delaying MCP transport startup."""
+
+    def _start_backend():
+        try:
+            url = _start_embedded_searxng(host, port)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.exception("Embedded SearXNG server failed to start")
+            search_port.set_startup_error(exc)
+        else:
+            search_port.set_instance_url(url)
+
+    thread = threading.Thread(
+        target=_start_backend,
+        name="embedded-searxng-startup",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -577,14 +631,20 @@ def main() -> None:
         )
     )
 
-    # Embedded mode must serve the SearXNG /search endpoint, not another
-    # MCP HTTP server or the placeholder compatibility ASGI app.
+    # Start embedded initialization in parallel with the MCP transport. Hosts
+    # can enforce a short initialization deadline even when tool timeouts are
+    # configured much higher. Early searches wait on the deferred search port.
     if args.embedded:
         logger.info("Starting embedded SearXNG server in-process...")
-        searxng_url = _start_embedded_searxng(args.sxng_host, args.sxng_port)
+        search_port = KonnekSearchPort()
+        _start_embedded_searxng_async(
+            args.sxng_host,
+            args.sxng_port,
+            search_port,
+        )
+    else:
+        search_port = KonnekSearchPort(instance_url=searxng_url)
 
-    # Create search port and MCP server
-    search_port = KonnekSearchPort(instance_url=searxng_url)
     konnek_server = KonnekMCPServer(search_port=search_port)
     mcp_server = konnek_server.server
 
