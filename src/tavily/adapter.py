@@ -236,8 +236,8 @@ class _NemoSpeechASR:
             video = mp.VideoFileClip(video_path)
         else:
             # Write stream to a temp file first
-            video_path = tempfile.mktemp(suffix=".mp4")
-            with open(video_path, "wb") as f:
+            video_fd, video_path = tempfile.mkstemp(suffix=".mp4")
+            with os.fdopen(video_fd, "wb") as f:
                 f.write(file_stream.read())
             video = mp.VideoFileClip(video_path)
 
@@ -245,7 +245,8 @@ class _NemoSpeechASR:
             if video.audio is None:
                 raise ValueError("Video file has no audio track")
 
-            audio_path = tempfile.mktemp(suffix=".wav")
+            audio_fd, audio_path = tempfile.mkstemp(suffix=".wav")
+            os.close(audio_fd)
             video.audio.write_audiofile(
                 audio_path,
                 codec="pcm_s16le",
@@ -349,7 +350,7 @@ class _YouTubeTranscript:
 
         if hostname in _YouTubeTranscript.YOUTUBE_DOMAINS:
             if hostname == "youtu.be":
-                return parsed.path.lstrip("/")
+                return parsed.path.strip("/")
             if parsed.path == "/watch":
                 qs = parse_qs(parsed.query)
                 return qs.get("v", [None])[0]
@@ -374,6 +375,8 @@ class _YouTubeTranscript:
         video_id = self.extract_video_id(url)
         if not video_id:
             return "[Invalid YouTube URL]"
+
+        language = language if language and language.lower() != "auto" else None
 
         # Try youtube-transcript-api first (no download, no API key)
         if YouTubeTranscriptApi is not None:
@@ -403,16 +406,17 @@ class _YouTubeTranscript:
         self, url: str, language: Optional[str] = None
     ) -> str:
         """Download YouTube audio with yt-dlp and transcribe with NeMo ASR."""
+        import shutil
         import tempfile
 
+        tmpdir = tempfile.mkdtemp(prefix="yt-dlp-")
         ydl_opts = {
             "format": "bestaudio/best",
-            "outtmpl": tempfile.mktemp(suffix=".%(ext)s"),
+            "outtmpl": os.path.join(tmpdir, "audio.%(ext)s"),
             "quiet": True,
             "no_warnings": True,
         }
 
-        audio_path = None
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
@@ -428,8 +432,7 @@ class _YouTubeTranscript:
                 language=language,
             )
         finally:
-            if audio_path and os.path.exists(audio_path):
-                os.unlink(audio_path)
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 class _DailymotionTranscript:
@@ -463,9 +466,9 @@ class _DailymotionTranscript:
         if hostname in _DailymotionTranscript.DAILYMOTION_DOMAINS:
             path = parsed.path
             if path.startswith("/video/"):
-                return path.split("/")[2]
+                return path.strip("/").split("/", 1)[1].split("/", 1)[0]
             if hostname == "dai.ly":
-                return path.lstrip("/")
+                return path.strip("/")
         return None
 
     def accepts(self, url: str) -> bool:
@@ -484,39 +487,55 @@ class _DailymotionTranscript:
         if not video_id:
             return "[Invalid Dailymotion URL]"
 
-        # Try dailymotion SDK first
-        if dailymotion is not None:
-            try:
-                api = dailymotion.Api()
-                video = api.get("/video/" + video_id, fields="id,title")
-                # Dailymotion does not provide transcripts directly via API;
-                # fall through to yt-dlp + ASR for actual transcription.
-            except Exception:
-                pass
+        language = language if language and language.lower() != "auto" else None
+        video_title = self._fetch_title(video_id)
 
         # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
         if yt_dlp is not None and ASRModel is not None:
             try:
-                return self._transcribe_via_yt_dlp(url, language)
+                text = self._transcribe_via_yt_dlp(url, language)
+                if video_title:
+                    return f"### Dailymotion Transcript: {video_title}\n\n{text}"
+                return text
             except Exception as exc:  # pylint: disable=broad-except
                 return f"[Dailymotion transcript failed: {exc}]"
 
         return "[Dailymotion transcript unavailable]"
 
+    def _fetch_title(self, video_id: str) -> str:
+        """Fetch the Dailymotion video title via the SDK (best effort).
+
+        The Dailymotion SDK does not provide transcripts, so its only useful
+        contribution is the video title, which is included in the output.
+        """
+        if dailymotion is None:
+            return ""
+        try:
+            api = dailymotion.Api()
+            video = api.get("/video/" + video_id, fields="id,title")
+            if isinstance(video, dict):
+                title = video.get("title", "") or ""
+            else:
+                title = getattr(video, "title", "") or ""
+            return str(title)
+        except Exception:
+            return ""
+
     def _transcribe_via_yt_dlp(
         self, url: str, language: Optional[str] = None
     ) -> str:
         """Download Dailymotion audio with yt-dlp and transcribe with NeMo ASR."""
+        import shutil
         import tempfile
 
+        tmpdir = tempfile.mkdtemp(prefix="yt-dlp-")
         ydl_opts = {
             "format": "bestaudio/best",
-            "outtmpl": tempfile.mktemp(suffix=".%(ext)s"),
+            "outtmpl": os.path.join(tmpdir, "audio.%(ext)s"),
             "quiet": True,
             "no_warnings": True,
         }
 
-        audio_path = None
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
@@ -532,8 +551,7 @@ class _DailymotionTranscript:
                 language=language,
             )
         finally:
-            if audio_path and os.path.exists(audio_path):
-                os.unlink(audio_path)
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 class _VectorRAG:
@@ -793,14 +811,14 @@ class TavilyAdapter:
         # YouTube / Dailymotion video URL transcription (URL-based, ignores body).
         yt_transcript = _YouTubeTranscript()
         if yt_transcript.accepts(url):
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             return await loop.run_in_executor(
                 None, yt_transcript.get_transcript, url
             )
 
         dm_transcript = _DailymotionTranscript()
         if dm_transcript.accepts(url):
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             return await loop.run_in_executor(
                 None, dm_transcript.get_transcript, url
             )
@@ -820,7 +838,7 @@ class TavilyAdapter:
                     {"mimetype": media_type, "extension": ""},
                 )()
                 if asr.accepts(None, fake_si):
-                    loop = asyncio.get_event_loop()
+                    loop = asyncio.get_running_loop()
                     return await loop.run_in_executor(
                         None,
                         asr.transcribe,
@@ -865,7 +883,7 @@ class TavilyAdapter:
                 document = output.results[0]
                 return getattr(document, "content", "") or ""
 
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             return await loop.run_in_executor(None, _run_xberg_sync)
         except Exception:
             return ""

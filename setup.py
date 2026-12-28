@@ -13,13 +13,14 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import date
+from typing import Optional
 from setuptools import setup
 from setuptools.command.install import install
 
 _PYPI_JSON_URL = "https://pypi.org/pypi/easy-searxng-mcp-server/json"
 
 
-def _fetch_latest_pypi_version() -> str | None:
+def _fetch_latest_pypi_version() -> Optional[str]:
     """Query PyPI for the latest published version of this package.
 
     Returns the version string (e.g., ``2026.11.21.1``) or ``None`` if

@@ -345,6 +345,20 @@ class YouTubeTranscriptTests(unittest.TestCase):
             "dQw4w9WgXcQ",
         )
 
+    def test_extract_video_id_youtu_be_trailing_slash(self):
+        self.assertEqual(
+            adapter._YouTubeTranscript.extract_video_id("https://youtu.be/dQw4w9WgXcQ/"),
+            "dQw4w9WgXcQ",
+        )
+
+    def test_extract_video_id_embed_with_extra_path(self):
+        self.assertEqual(
+            adapter._YouTubeTranscript.extract_video_id(
+                "https://www.youtube.com/embed/dQw4w9WgXcQ/extra"
+            ),
+            "dQw4w9WgXcQ",
+        )
+
     def test_extract_video_id_embed_url(self):
         self.assertEqual(
             adapter._YouTubeTranscript.extract_video_id(
@@ -470,6 +484,27 @@ class DailymotionTranscriptTests(unittest.TestCase):
                 "https://www.dailymotion.com/video/x7k6j2k"
             )
         self.assertEqual(result, "### Dailymotion Transcript:\nFallback audio")
+        mock_transcribe.assert_called_once_with(
+            "https://www.dailymotion.com/video/x7k6j2k", None
+        )
+
+    def test_get_transcript_prepends_title(self):
+        with patch.object(adapter, "dailymotion", None), \
+             patch.object(adapter, "yt_dlp", Mock()), \
+             patch.object(adapter, "ASRModel", Mock()), \
+             patch.object(adapter._DailymotionTranscript, "_transcribe_via_yt_dlp") as mock_transcribe, \
+             patch.object(adapter._DailymotionTranscript, "_fetch_title") as mock_title:
+            mock_title.return_value = "My Video"
+            mock_transcribe.return_value = "### Audio Transcript:\nHello video"
+            dm = adapter._DailymotionTranscript()
+            result = dm.get_transcript(
+                "https://www.dailymotion.com/video/x7k6j2k"
+            )
+        self.assertEqual(
+            result,
+            "### Dailymotion Transcript: My Video\n\n### Audio Transcript:\nHello video",
+        )
+        mock_title.assert_called_once_with("x7k6j2k")
         mock_transcribe.assert_called_once_with(
             "https://www.dailymotion.com/video/x7k6j2k", None
         )
