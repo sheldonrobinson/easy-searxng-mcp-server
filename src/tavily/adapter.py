@@ -589,17 +589,33 @@ class _VectorRAG:
         self._tmpdir = None
 
     async def __aenter__(self):
-        import lancedb
+        import zvec
 
         self._tmpdir = tempfile.mkdtemp(prefix="easy-searxng-rag_")
-        self._db = lancedb.connect(self._tmpdir)
+        dim = self._dim if self._dim > 0 else DEFAULT_EMBEDDINGS_DIM
+        fields = [
+            zvec.FieldSchema("id", zvec.DataType.STRING, nullable=True),
+            zvec.FieldSchema("url", zvec.DataType.STRING, nullable=True),
+            zvec.FieldSchema("title", zvec.DataType.STRING, nullable=True),
+            zvec.FieldSchema("content", zvec.DataType.STRING, nullable=True),
+            zvec.FieldSchema("text", zvec.DataType.STRING, nullable=True),
+            zvec.FieldSchema("score", zvec.DataType.FLOAT, nullable=True),
+        ]
+        vectors = [
+            zvec.VectorSchema(
+                "embedding", zvec.DataType.VECTOR_FP32, dimension=dim
+            ),
+        ]
+        schema = zvec.CollectionSchema("results", fields=fields, vectors=vectors)
+        self._db = zvec.create_and_open(self._tmpdir, schema)
+        self._table = self._db
         return self
 
     async def __aexit__(self, *exc):
         if self._tmpdir:
             import shutil
 
-            # LanceDB connections do not expose a portable path attribute.
+            # zvec collections do not expose a portable path attribute.
             # Remove the directory this instance created instead.
             shutil.rmtree(self._tmpdir, ignore_errors=True)
         self._db = None
@@ -738,30 +754,52 @@ class _VectorRAG:
         ]
         vectors = await self._embed(texts)
 
-        rows = []
+        docs = []
         for i, r in enumerate(results):
-            rows.append(
-                {
-                    "id": str(uuid.uuid4()),
+            doc = zvec.Doc(
+                id=str(uuid.uuid4()),
+                vectors={"embedding": vectors[i]},
+                fields={
                     "url": r.get("url", ""),
                     "title": r.get("title", ""),
                     "content": r.get("content", ""),
                     "text": texts[i],
                     "score": float(r.get("score", 0)),
-                    "vector": vectors[i],
-                }
+                },
             )
+            docs.append(doc)
 
-        self._table = self._db.create_table("results", rows)
+        self._table.insert(docs)
 
     async def rerank(self, query: str, top_k: int) -> List[Dict[str, Any]]:
         """Embed the query and return results sorted by cosine similarity."""
         q_vec = await self._embed([query])
         query_embedding = q_vec[0]
 
-        # LanceDB expects numpy array for search
         query_array = np.array(query_embedding, dtype=np.float32)
-        result = self._table.search(query_array).limit(top_k).to_list()
+        docs = self._table.query(
+            queries=[
+                zvec.Query(field_name="embedding", vector=query_array.tolist())
+            ],
+            topk=top_k,
+            output_fields=["id", "url", "title", "content", "text", "score"],
+        )
+
+        # Convert zvec Doc objects to plain dicts; zvec returns similarity
+        # (score), so convert back to distance for the caller.
+        result = []
+        for doc in docs:
+            result.append(
+                {
+                    "id": doc.id,
+                    "url": doc.fields.get("url", ""),
+                    "title": doc.fields.get("title", ""),
+                    "content": doc.fields.get("content", ""),
+                    "text": doc.fields.get("text", ""),
+                    "score": doc.fields.get("score", 0.0),
+                    "_distance": 1.0 - float(doc.score or 0.0),
+                }
+            )
 
         # Sort by _distance ascending (closest first)
         result.sort(key=lambda r: r.get("_distance", 0.0))

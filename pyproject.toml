@@ -52,7 +52,7 @@ dependencies = [
     "mcp-utils",
     "strif",
     "queuelib",
-    "lancedb>=0.16",
+    "zvec; python_version >= '3.10'",
     "numpy",
 ]
 

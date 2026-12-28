@@ -137,7 +137,7 @@ an instance that permits automated access or use `--embedded`.
 
 ### VectorRAG (Optional)
 
-Pass `--smart` to rerank search results by semantic similarity using LanceDB.
+Pass `--smart` to rerank search results by semantic similarity using zvec.
 Install the `embeddings` extra (or the `all` extra for every optional feature):
 
 ```bash

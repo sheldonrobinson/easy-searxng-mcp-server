@@ -129,10 +129,18 @@ class VectorRAGLocalTests(IsolatedAsyncioTestCase):
             os.mkdir(tmpdir)
             Path(tmpdir, "marker").write_text("data", encoding="utf-8")
             fake_db = SimpleNamespace()  # Deliberately has no path attribute.
-            fake_lancedb = SimpleNamespace(connect=Mock(return_value=fake_db))
+            fake_zvec = SimpleNamespace(
+                create_and_open=Mock(return_value=fake_db),
+                FieldSchema=Mock(),
+                VectorSchema=Mock(),
+                CollectionSchema=Mock(),
+                Doc=Mock(),
+                Query=Mock(),
+                DataType=SimpleNamespace(STRING="string", FLOAT="float", VECTOR_FP32="vector_fp32"),
+            )
 
             with (
-                patch.dict(sys.modules, {"lancedb": fake_lancedb}),
+                patch.dict(sys.modules, {"zvec": fake_zvec}),
                 patch.object(
                     adapter.tempfile, "mkdtemp", return_value=tmpdir
                 ),
