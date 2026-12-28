@@ -92,8 +92,8 @@ cd <path-to-source>
 | `--version` | Print the package version and exit. The version is also included in `-h`/`--help` output. |
 | `--transport` | MCP transport: `stdio` (default) or `streamable-http`. |
 | `--embedded` | Start the SearXNG web app in-process on localhost, then connect via HttpSearchAdapter. No separate server required. |
-| `--http` | Connect to a remote SearXNG instance via HTTP (requires `--searxng-url` or `SEARXNG_URL` env var). |
-| `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`). |
+| `--http` | Connect to a remote SearXNG instance via HTTP (requires `--searxng-url` or `SEARXNG_URL` env var; defaults to `https://searx.party/`). |
+| `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`; default: `https://searx.party/`). |
 | `--host` | Host to bind for streamable-http transport (default: 127.0.0.1). |
 | `--port` | Port to bind for streamable-http transport (default: 8000). |
 | `--sxng-port` | Port for embedded SearXNG server (default: 11888). |
@@ -141,7 +141,7 @@ Pass `--smart` to rerank search results by semantic similarity using zvec.
 Install the `embeddings` extra (or the `all` extra for every optional feature):
 
 ```bash
-uvx --from 'easy-searxng-mcp-server[embeddings]' easy-searxng-mcp-server --embedded --smart
+uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embedded --smart
 ```
 
 Without `EMBEDDINGS_URL`, smart mode uses a local CTranslate2 encoder. The
@@ -176,7 +176,7 @@ Remote OpenAI example:
 export EMBEDDINGS_URL=openai
 export EMBEDDINGS_MODEL=text-embedding-3-small
 export OPENAI_API_KEY=your-api-key
-uvx --from 'easy-searxng-mcp-server[embeddings]' easy-searxng-mcp-server --embedded --smart
+uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embedded --smart
 ```
 
 For another OpenAI-compatible server, either a base URL or a full embeddings
@@ -185,7 +185,7 @@ path works; the client does not append `/embeddings` twice:
 ```bash
 export EMBEDDINGS_URL=http://localhost:8080/v1
 export EMBEDDINGS_MODEL=text-embedding-3-small
-uvx --from 'easy-searxng-mcp-server[embeddings]' easy-searxng-mcp-server --embedded --smart
+uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embedded --smart
 ```
 
 For compatibility with earlier releases, configuring `EMBEDDINGS_URL` also
@@ -239,7 +239,7 @@ Or with explicit URL:
 
 | Variable | Description |
 | :--- | :--- |
-| `SEARXNG_URL` | URL of the remote SearXNG instance. |
+| `SEARXNG_URL` | URL of the remote SearXNG instance (default: `https://searx.party/`). |
 | `TAVILY_TIMEOUT` | Tavily adapter HTTP timeout (default: 10). |
 | `TAVILY_USER_AGENT` | User agent for Tavily adapter. |
 | `TAVILY_MAX_RESULTS` | Max results for Tavily adapter (default: 10). |
@@ -272,8 +272,7 @@ pip install 'easy-searxng-mcp-server[all-formats]'
 
 Or via uvx:
 ```bash
-uvx --from 'easy-searxng-mcp-server[all-formats]' easy-searxng-mcp-server
-```
+uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server```
 
 Audio/video transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for high-performance automatic speech recognition (ASR). Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). The Parakeet CTC base model is bundled with the package, so no internet download is required. The model can be configured via the `NEMO_ASR_MODEL` environment variable (default: `nvidia/parakeet-ctc-0.6b-en`, falls back to downloaded model if bundled not found).
 
