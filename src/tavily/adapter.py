@@ -35,6 +35,21 @@ try:
 except ImportError:
     ASRModel = None
 
+try:
+    from youtube_transcript_api import YouTubeTranscriptApi
+except ImportError:
+    YouTubeTranscriptApi = None
+
+try:
+    import yt_dlp
+except ImportError:
+    yt_dlp = None
+
+try:
+    import dailymotion
+except ImportError:
+    dailymotion = None
+
 from pydantic import BaseModel
 
 from shared.types import TavilyResult, TavilyResponse
@@ -299,6 +314,228 @@ class _NemoSpeechASR:
             return f"[Audio/Video transcription failed: {exc}]"
 
 
+class _YouTubeTranscript:
+    """Retrieve YouTube video transcripts using youtube-transcript-api.
+
+    Falls back to yt-dlp audio download + NeMo Speech ASR when transcript
+    extraction fails. No API key or headless browser required.
+    """
+
+    YOUTUBE_DOMAINS = {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+        "youtube-nocookie.com",
+    }
+
+    def __init__(self):
+        pass
+
+    @staticmethod
+    def extract_video_id(url: str) -> Optional[str]:
+        """Extract YouTube video ID from a URL.
+
+        Supports:
+        - https://www.youtube.com/watch?v=VIDEO_ID
+        - https://youtu.be/VIDEO_ID
+        - https://www.youtube.com/embed/VIDEO_ID
+        - https://www.youtube.com/v/VIDEO_ID
+        """
+        from urllib.parse import urlparse, parse_qs
+
+        parsed = urlparse(url)
+        hostname = parsed.hostname or ""
+
+        if hostname in _YouTubeTranscript.YOUTUBE_DOMAINS:
+            if hostname == "youtu.be":
+                return parsed.path.lstrip("/")
+            if parsed.path == "/watch":
+                qs = parse_qs(parsed.query)
+                return qs.get("v", [None])[0]
+            if parsed.path.startswith("/embed/"):
+                return parsed.path.split("/")[2]
+            if parsed.path.startswith("/v/"):
+                return parsed.path.split("/")[2]
+        return None
+
+    def accepts(self, url: str) -> bool:
+        """Return True if the URL is a YouTube video."""
+        return self.extract_video_id(url) is not None
+
+    def get_transcript(
+        self, url: str, language: Optional[str] = None
+    ) -> str:
+        """Fetch transcript for a YouTube video.
+
+        Tries youtube-transcript-api first, then falls back to yt-dlp
+        audio download + NeMo Speech ASR.
+        """
+        video_id = self.extract_video_id(url)
+        if not video_id:
+            return "[Invalid YouTube URL]"
+
+        # Try youtube-transcript-api first (no download, no API key)
+        if YouTubeTranscriptApi is not None:
+            try:
+                transcript_list = YouTubeTranscriptApi.get_transcript(
+                    video_id, languages=[language] if language else None
+                )
+                text = " ".join(
+                    entry["text"] for entry in transcript_list if entry.get("text")
+                )
+                if text.strip():
+                    return f"### YouTube Transcript:\n{text}"
+            except Exception:
+                # Fall through to yt-dlp + ASR
+                pass
+
+        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
+        if yt_dlp is not None and ASRModel is not None:
+            try:
+                return self._transcribe_via_yt_dlp(url, language)
+            except Exception as exc:  # pylint: disable=broad-except
+                return f"[YouTube transcript failed: {exc}]"
+
+        return "[YouTube transcript unavailable]"
+
+    def _transcribe_via_yt_dlp(
+        self, url: str, language: Optional[str] = None
+    ) -> str:
+        """Download YouTube audio with yt-dlp and transcribe with NeMo ASR."""
+        import tempfile
+
+        ydl_opts = {
+            "format": "bestaudio/best",
+            "outtmpl": tempfile.mktemp(suffix=".%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+        }
+
+        audio_path = None
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                audio_path = ydl.prepare_filename(info)
+
+            asr = _NemoSpeechASR()
+            with open(audio_path, "rb") as f:
+                audio_stream = io.BytesIO(f.read())
+            return asr.transcribe(
+                audio_stream,
+                mimetype="audio/wav",
+                extension=".wav",
+                language=language,
+            )
+        finally:
+            if audio_path and os.path.exists(audio_path):
+                os.unlink(audio_path)
+
+
+class _DailymotionTranscript:
+    """Retrieve Dailymotion video transcripts using the dailymotion SDK.
+
+    Falls back to yt-dlp audio download + NeMo Speech ASR.
+    """
+
+    DAILYMOTION_DOMAINS = {
+        "dailymotion.com",
+        "www.dailymotion.com",
+        "dai.ly",
+    }
+
+    def __init__(self):
+        pass
+
+    @staticmethod
+    def extract_video_id(url: str) -> Optional[str]:
+        """Extract Dailymotion video ID from a URL.
+
+        Supports:
+        - https://www.dailymotion.com/video/VIDEO_ID
+        - https://dai.ly/VIDEO_ID
+        """
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        hostname = parsed.hostname or ""
+
+        if hostname in _DailymotionTranscript.DAILYMOTION_DOMAINS:
+            path = parsed.path
+            if path.startswith("/video/"):
+                return path.split("/")[2]
+            if hostname == "dai.ly":
+                return path.lstrip("/")
+        return None
+
+    def accepts(self, url: str) -> bool:
+        """Return True if the URL is a Dailymotion video."""
+        return self.extract_video_id(url) is not None
+
+    def get_transcript(
+        self, url: str, language: Optional[str] = None
+    ) -> str:
+        """Fetch transcript for a Dailymotion video.
+
+        Tries the dailymotion SDK first, then falls back to yt-dlp
+        audio download + NeMo Speech ASR.
+        """
+        video_id = self.extract_video_id(url)
+        if not video_id:
+            return "[Invalid Dailymotion URL]"
+
+        # Try dailymotion SDK first
+        if dailymotion is not None:
+            try:
+                api = dailymotion.Api()
+                video = api.get("/video/" + video_id, fields="id,title")
+                # Dailymotion does not provide transcripts directly via API;
+                # fall through to yt-dlp + ASR for actual transcription.
+            except Exception:
+                pass
+
+        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
+        if yt_dlp is not None and ASRModel is not None:
+            try:
+                return self._transcribe_via_yt_dlp(url, language)
+            except Exception as exc:  # pylint: disable=broad-except
+                return f"[Dailymotion transcript failed: {exc}]"
+
+        return "[Dailymotion transcript unavailable]"
+
+    def _transcribe_via_yt_dlp(
+        self, url: str, language: Optional[str] = None
+    ) -> str:
+        """Download Dailymotion audio with yt-dlp and transcribe with NeMo ASR."""
+        import tempfile
+
+        ydl_opts = {
+            "format": "bestaudio/best",
+            "outtmpl": tempfile.mktemp(suffix=".%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+        }
+
+        audio_path = None
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                audio_path = ydl.prepare_filename(info)
+
+            asr = _NemoSpeechASR()
+            with open(audio_path, "rb") as f:
+                audio_stream = io.BytesIO(f.read())
+            return asr.transcribe(
+                audio_stream,
+                mimetype="audio/wav",
+                extension=".wav",
+                language=language,
+            )
+        finally:
+            if audio_path and os.path.exists(audio_path):
+                os.unlink(audio_path)
+
+
 class _VectorRAG:
     """Lightweight VectorRAG using local CTranslate2 or remote embeddings."""
 
@@ -548,9 +785,26 @@ class TavilyAdapter:
     ) -> str:
         """Convert a fetched response body to Markdown using Xberg.
 
-        Audio/video inputs are transcribed with NVIDIA NeMo Speech ASR before
-        Xberg document extraction, so spoken content is captured as text.
+        YouTube and Dailymotion video URLs are transcribed via
+        youtube-transcript-api (with yt-dlp + NeMo Speech ASR fallback).
+        Audio/video file inputs are transcribed with NVIDIA NeMo Speech ASR
+        before Xberg document extraction, so spoken content is captured as text.
         """
+        # YouTube / Dailymotion video URL transcription (URL-based, ignores body).
+        yt_transcript = _YouTubeTranscript()
+        if yt_transcript.accepts(url):
+            loop = asyncio.get_event_loop()
+            return await loop.run_in_executor(
+                None, yt_transcript.get_transcript, url
+            )
+
+        dm_transcript = _DailymotionTranscript()
+        if dm_transcript.accepts(url):
+            loop = asyncio.get_event_loop()
+            return await loop.run_in_executor(
+                None, dm_transcript.get_transcript, url
+            )
+
         if xberg_extract is None:
             return ""
 

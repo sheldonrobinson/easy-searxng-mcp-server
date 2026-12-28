@@ -273,5 +273,207 @@ class NemoSpeechASRTests(unittest.TestCase):
         self.assertEqual(result, "### Audio Transcript:\nHello from audio")
 
 
+class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
+    """Tests that _convert_with_xberg routes YouTube/Dailymotion URLs."""
+
+    async def test_routes_youtube_url_to_transcript(self):
+        with patch.object(
+            adapter._YouTubeTranscript, "get_transcript"
+        ) as mock_get:
+            mock_get.return_value = "### YouTube Transcript:\nHello video"
+            content = await adapter.TavilyAdapter._convert_with_xberg(
+                b"<html>...</html>",
+                "text/html",
+                "utf-8",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            )
+        self.assertEqual(content, "### YouTube Transcript:\nHello video")
+        mock_get.assert_called_once_with("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    async def test_routes_dailymotion_url_to_transcript(self):
+        with patch.object(
+            adapter._DailymotionTranscript, "get_transcript"
+        ) as mock_get:
+            mock_get.return_value = "### Dailymotion Transcript:\nHello video"
+            content = await adapter.TavilyAdapter._convert_with_xberg(
+                b"<html>...</html>",
+                "text/html",
+                "utf-8",
+                "https://www.dailymotion.com/video/x7k6j2k",
+            )
+        self.assertEqual(content, "### Dailymotion Transcript:\nHello video")
+        mock_get.assert_called_once_with("https://www.dailymotion.com/video/x7k6j2k")
+
+    async def test_non_platform_url_still_uses_xberg(self):
+        document = b"%PDF-1.7 test document"
+        _, xberg_result = self._xberg_double("# Converted document")
+        xberg_mock = Mock(return_value=xberg_result)
+
+        with (
+            patch.object(adapter, "xberg_extract", xberg_mock),
+            patch.object(adapter, "ExtractInput", Mock()),
+            patch.object(adapter, "ExtractionConfig", Mock()),
+        ):
+            content = await adapter.TavilyAdapter._convert_with_xberg(
+                document, "application/pdf", "utf-8", "https://example.test/file.pdf"
+            )
+
+        self.assertEqual(content, "# Converted document")
+        xberg_mock.assert_called_once()
+
+    @staticmethod
+    def _xberg_double(markdown):
+        document = SimpleNamespace(content=markdown)
+        result = SimpleNamespace(results=[document], errors=[], summary=None)
+        return Mock(return_value=result), result
+
+
+class YouTubeTranscriptTests(unittest.TestCase):
+    """Tests for _YouTubeTranscript URL parsing and transcript retrieval."""
+
+    def test_extract_video_id_watch_url(self):
+        self.assertEqual(
+            adapter._YouTubeTranscript.extract_video_id(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            ),
+            "dQw4w9WgXcQ",
+        )
+
+    def test_extract_video_id_youtu_be(self):
+        self.assertEqual(
+            adapter._YouTubeTranscript.extract_video_id("https://youtu.be/dQw4w9WgXcQ"),
+            "dQw4w9WgXcQ",
+        )
+
+    def test_extract_video_id_embed_url(self):
+        self.assertEqual(
+            adapter._YouTubeTranscript.extract_video_id(
+                "https://www.youtube.com/embed/dQw4w9WgXcQ"
+            ),
+            "dQw4w9WgXcQ",
+        )
+
+    def test_extract_video_id_v_url(self):
+        self.assertEqual(
+            adapter._YouTubeTranscript.extract_video_id("https://www.youtube.com/v/dQw4w9WgXcQ"),
+            "dQw4w9WgXcQ",
+        )
+
+    def test_extract_video_id_invalid(self):
+        self.assertIsNone(
+            adapter._YouTubeTranscript.extract_video_id(
+                "https://example.com/not-youtube"
+            )
+        )
+
+    def test_accepts_youtube_url(self):
+        self.assertTrue(adapter._YouTubeTranscript().accepts("https://youtu.be/abc"))
+        self.assertFalse(adapter._YouTubeTranscript().accepts("https://example.com"))
+
+    @patch.object(adapter, "YouTubeTranscriptApi")
+    def test_get_transcript_uses_api(self, mock_api):
+        mock_api.get_transcript.return_value = [
+            {"text": "Hello", "start": 0.0, "duration": 1.0},
+            {"text": "world", "start": 1.0, "duration": 1.0},
+        ]
+        yt = adapter._YouTubeTranscript()
+        result = yt.get_transcript(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        )
+        self.assertEqual(result, "### YouTube Transcript:\nHello world")
+        mock_api.get_transcript.assert_called_once_with("dQw4w9WgXcQ", languages=None)
+
+    @patch.object(adapter, "YouTubeTranscriptApi")
+    def test_get_transcript_with_language(self, mock_api):
+        mock_api.get_transcript.return_value = [{"text": "Bonjour"}]
+        yt = adapter._YouTubeTranscript()
+        result = yt.get_transcript(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ", language="fr"
+        )
+        self.assertEqual(result, "### YouTube Transcript:\nBonjour")
+        mock_api.get_transcript.assert_called_once_with("dQw4w9WgXcQ", languages=["fr"])
+
+    @patch.object(adapter, "YouTubeTranscriptApi")
+    def test_get_transcript_api_failure_returns_unavailable(self, mock_api):
+        mock_api.get_transcript.side_effect = Exception("no transcript")
+        with patch.object(adapter, "yt_dlp", None):
+            yt = adapter._YouTubeTranscript()
+            result = yt.get_transcript(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            )
+            self.assertEqual(result, "[YouTube transcript unavailable]")
+
+    def test_get_transcript_falls_back_to_yt_dlp(self):
+        with patch.object(adapter, "YouTubeTranscriptApi") as mock_api, \
+             patch.object(adapter, "yt_dlp", Mock()), \
+             patch.object(adapter, "ASRModel", Mock()), \
+             patch.object(adapter._YouTubeTranscript, "_transcribe_via_yt_dlp") as mock_transcribe:
+            mock_api.get_transcript.side_effect = Exception("no transcript")
+            mock_transcribe.return_value = "### YouTube Transcript:\nFallback audio"
+            yt = adapter._YouTubeTranscript()
+            result = yt.get_transcript(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            )
+        self.assertEqual(result, "### YouTube Transcript:\nFallback audio")
+        mock_transcribe.assert_called_once_with(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ", None
+        )
+
+
+class DailymotionTranscriptTests(unittest.TestCase):
+    """Tests for _DailymotionTranscript URL parsing and transcript retrieval."""
+
+    def test_extract_video_id_video_url(self):
+        self.assertEqual(
+            adapter._DailymotionTranscript.extract_video_id(
+                "https://www.dailymotion.com/video/x7k6j2k"
+            ),
+            "x7k6j2k",
+        )
+
+    def test_extract_video_id_dai_ly(self):
+        self.assertEqual(
+            adapter._DailymotionTranscript.extract_video_id("https://dai.ly/x7k6j2k"),
+            "x7k6j2k",
+        )
+
+    def test_extract_video_id_invalid(self):
+        self.assertIsNone(
+            adapter._DailymotionTranscript.extract_video_id(
+                "https://example.com/not-dailymotion"
+            )
+        )
+
+    def test_accepts_dailymotion_url(self):
+        self.assertTrue(adapter._DailymotionTranscript().accepts("https://dai.ly/abc"))
+        self.assertFalse(
+            adapter._DailymotionTranscript().accepts("https://example.com")
+        )
+
+    @patch.object(adapter, "dailymotion", None)
+    @patch.object(adapter, "yt_dlp", None)
+    def test_get_transcript_unavailable_when_no_deps(self):
+        dm = adapter._DailymotionTranscript()
+        result = dm.get_transcript(
+            "https://www.dailymotion.com/video/x7k6j2k"
+        )
+        self.assertEqual(result, "[Dailymotion transcript unavailable]")
+
+    def test_get_transcript_falls_back_to_yt_dlp(self):
+        with patch.object(adapter, "dailymotion", None), \
+             patch.object(adapter, "yt_dlp", Mock()), \
+             patch.object(adapter, "ASRModel", Mock()), \
+             patch.object(adapter._DailymotionTranscript, "_transcribe_via_yt_dlp") as mock_transcribe:
+            mock_transcribe.return_value = "### Dailymotion Transcript:\nFallback audio"
+            dm = adapter._DailymotionTranscript()
+            result = dm.get_transcript(
+                "https://www.dailymotion.com/video/x7k6j2k"
+            )
+        self.assertEqual(result, "### Dailymotion Transcript:\nFallback audio")
+        mock_transcribe.assert_called_once_with(
+            "https://www.dailymotion.com/video/x7k6j2k", None
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

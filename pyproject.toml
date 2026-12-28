@@ -69,13 +69,24 @@ all-formats = [
     "xberg",
     "nemo-toolkit[asr]",
     "moviepy",
+    "youtube-transcript-api",
+    "yt-dlp",
+    "dailymotion",
 ]
 audio-transcription = [
     "nemo-toolkit[asr]",
     "moviepy",
+    "youtube-transcript-api",
+    "yt-dlp",
+    "dailymotion",
 ]
 document-intelligence = [
     "xberg",
+]
+video-platforms = [
+    "youtube-transcript-api",
+    "yt-dlp",
+    "dailymotion",
 ]
 all = [
     "openai",
@@ -88,6 +99,9 @@ all = [
     "xberg",
     "nemo-toolkit[asr]",
     "moviepy",
+    "youtube-transcript-api",
+    "yt-dlp",
+    "dailymotion",
 ]
 
 [project.urls]
