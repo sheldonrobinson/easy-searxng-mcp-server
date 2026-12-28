@@ -274,7 +274,7 @@ Audio transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Spe
 
 ## Dependencies
 
-- Python 3.12+
+- Python 3.8+
 - `searxng` - Core SearXNG client and MCP server
 - `uvicorn`, `starlette`, `sse-starlette`, `anyio` - Streamable HTTP transport
 - `flask`, `waitress` - Web server for embedded mode
