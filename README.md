@@ -126,10 +126,14 @@ search:
 The MCP `safe_search` argument is forwarded to SearXNG as `safesearch`.
 Browser access alone does not guarantee unattended access: Anubis or similar
 anti-bot systems can return an HTML challenge with HTTP 200, and a rate-limited
-instance can return HTTP 429. The client reports these responses explicitly;
-it does not parse challenges as results, bypass access controls, or retry
-rate-limited requests. Choose an instance that permits automated access or use
-`--embedded`.
+instance can return HTTP 429. When the client detects an Anubis challenge, it
+attempts to solve it locally and retries the request with the resulting cookie.
+The solver is platform-native: `pwsolve` on Windows and `libanubis-solver` on
+Linux and macOS accelerate the proof-of-work step, with a small dependency-free
+inline nibble-PoW flow as a fallback. If the challenge cannot be solved or the
+retry still returns the challenge, the error message explains the instance blocks
+unattended access. Rate-limited (HTTP 429) requests are never retried. Choose
+an instance that permits automated access or use `--embedded`.
 
 ### VectorRAG (Optional)
 

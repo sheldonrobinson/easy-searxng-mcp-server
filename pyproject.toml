@@ -31,6 +31,10 @@ classifiers = [
 dependencies = [
     # Local searxng submodule with Windows patches
     "searxng-engine",
+    # Anubis anti-bot challenge solver (platform-native fast path;
+    # the inline nibble-PoW flow in anubis.py is the fallback)
+    "pwsolve; sys_platform == 'win32'",
+    "libanubis-solver; sys_platform == 'linux' or sys_platform == 'darwin'",
     "flask",
     "waitress",
     "uvicorn",

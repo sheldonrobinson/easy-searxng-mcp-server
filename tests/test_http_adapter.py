@@ -70,14 +70,18 @@ class FakeSession:
     def __init__(self, *responses):
         self.responses = responses
         self.requested_urls = []
+        self.requested_cookies = []
 
-    def get(self, url):
+    def get(self, url, headers=None, **kwargs):
         self.requested_urls.append(url)
+        self.requested_cookies.append((headers or {}).get("Cookie"))
         return self.responses[len(self.requested_urls) - 1]
 
 
 class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
-    async def search_with(self, *responses, parameters=None):
+    async def search_with(
+        self, *responses, parameters=None, solve_cookie=None
+    ):
         adapter = HttpSearchAdapter("https://baresearch.org/")
         session = FakeSession(*responses)
         self.session = session
@@ -85,6 +89,10 @@ class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
             adapter,
             "_get_session",
             new=AsyncMock(return_value=session),
+        ), patch.object(
+            adapter,
+            "_solve_anubis_cookie",
+            new=AsyncMock(return_value=solve_cookie),
         ):
             return await adapter.search(
                 SearchQuery("test"),
@@ -100,6 +108,8 @@ class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
             ),
         )
 
+        # No cookie could be solved (solve_cookie=None) -- the challenge
+        # is surfaced as an actionable error.
         with self.assertRaises(SearchError) as raised:
             await self.search_with(response)
 
@@ -108,6 +118,64 @@ class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
         self.assertIn("https://baresearch.org", message)
         self.assertIn("--embedded", message)
         self.assertEqual(len(self.session.requested_urls), 1)
+
+    async def test_anubis_challenge_is_solved_and_retried(self):
+        challenge = FakeResponse(
+            "text/html; charset=utf-8",
+            body=(
+                "<title>Making sure you&#39;re not a bot!</title>"
+                '<script id="anubis_challenge">{}</script>'
+            ),
+        )
+        payload = {
+            "results": [
+                {
+                    "title": "Result",
+                    "url": "https://example.test/result",
+                    "content": "Content",
+                }
+            ]
+        }
+        results = FakeResponse(
+            "application/json; charset=utf-8",
+            body=json.dumps(payload),
+        )
+
+        collection = await self.search_with(
+            challenge,
+            results,
+            solve_cookie="nonce=abc; response=xyz",
+        )
+
+        # The challenge was solved and the search retried with the cookie.
+        self.assertEqual(len(self.session.requested_urls), 2)
+        self.assertIsNone(self.session.requested_cookies[0])
+        self.assertEqual(
+            self.session.requested_cookies[1], "nonce=abc; response=xyz"
+        )
+        self.assertEqual(len(collection.results), 1)
+        self.assertEqual(collection.results[0].title, "Result")
+
+    async def test_anubis_challenge_retried_but_unsolved_still_errors(self):
+        # Challenge is solved (a cookie is returned) but the retry still
+        # returns the challenge -- the error path remains.
+        challenge = FakeResponse(
+            "text/html; charset=utf-8",
+            body=(
+                "<title>Making sure you&#39;re not a bot!</title>"
+                '<script id="anubis_challenge">{}</script>'
+            ),
+        )
+
+        with self.assertRaises(SearchError) as raised:
+            await self.search_with(
+                challenge,
+                challenge,
+                solve_cookie="nonce=abc; response=xyz",
+            )
+
+        self.assertIn("Anubis anti-bot challenge", str(raised.exception))
+        self.assertEqual(len(self.session.requested_urls), 2)
 
     async def test_unrecognized_html_explains_json_requirement(self):
         response = FakeResponse(

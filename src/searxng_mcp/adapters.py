@@ -1,12 +1,14 @@
 """HTTP search adapter using aiohttp."""
 
+import asyncio
 import json
 from typing import List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import aiohttp
 from bs4 import BeautifulSoup
 
+from . import anubis
 from .client import SearchError, SearchParameters, SearchQuery, SearchPort
 
 
@@ -75,6 +77,41 @@ class HttpSearchAdapter(SearchPort):
             return resp.status, content_type, await resp.text()
 
     @staticmethod
+    def _base_url(url: str) -> str:
+        """Return the site origin (scheme://host) for an Anubis endpoint."""
+        parsed = urlparse(url)
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    @staticmethod
+    async def _fetch_with_cookie(
+        session: aiohttp.ClientSession, url: str, cookie: str
+    ) -> Tuple[int, str, str]:
+        async with session.get(url, headers={"Cookie": cookie}) as resp:
+            content_type = resp.headers.get(
+                "Content-Type", "unknown content type"
+            )
+            return resp.status, content_type, await resp.text()
+
+    async def _solve_anubis_cookie(self, url: str) -> Optional[str]:
+        """Solve an Anubis proof-of-work challenge and return the cookie.
+
+        The native backend for this platform (pwsolve on Windows,
+        libanubis-solver on Linux/macOS) performs the PoW step; the rest of
+        the flow is handled by the package's dependency-free inline solver.
+        Both are synchronous, so the work runs in an executor.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+            cookie = await loop.run_in_executor(
+                None,
+                anubis.primary_solve_cookie,
+                self._base_url(url),
+            )
+            return cookie or None
+        except Exception:  # pylint: disable=broad-except
+            return None
+
+    @staticmethod
     def _parse_html_results(
         body: str, max_results: int
     ) -> Optional[List[SearchResult]]:
@@ -107,8 +144,9 @@ class HttpSearchAdapter(SearchPort):
     def _anubis_error(self) -> SearchError:
         return SearchError(
             f"SearXNG instance {self.instance_url} returned an "
-            "Anubis anti-bot challenge instead of search results. This "
-            "instance blocks unattended API requests. Run with --embedded "
+            "Anubis anti-bot challenge instead of search results, and "
+            "solving it failed or the challenge could not be cleared. "
+            "This instance blocks unattended API requests. Run with --embedded "
             "or set SEARXNG_URL to an instance that permits automated API "
             "access."
         )
@@ -133,8 +171,18 @@ class HttpSearchAdapter(SearchPort):
         except aiohttp.ClientError as exc:
             raise SearchError(f"Search request failed: {exc}") from exc
 
+        # Anubis challenge: solve it and retry the request with the cookie.
         if "anubis_challenge" in body.lower():
-            raise self._anubis_error()
+            cookie = await self._solve_anubis_cookie(url)
+            if cookie:
+                try:
+                    status, content_type, body = await self._fetch_with_cookie(
+                        session, url, cookie
+                    )
+                except aiohttp.ClientError as exc:
+                    raise SearchError(f"Search request failed: {exc}") from exc
+            if "anubis_challenge" in body.lower():
+                raise self._anubis_error()
         if status == 429:
             raise SearchError(
                 f"SearXNG instance {self.instance_url} rate limited the "
