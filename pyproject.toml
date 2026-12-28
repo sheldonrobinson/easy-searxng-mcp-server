@@ -74,14 +74,14 @@ all-formats = [
     "nemo-toolkit[asr]",
     "moviepy",
     "youtube-transcript-api",
-    "pytube; python_version >= '3.11'",
+    "yt-dlp",
     "dailymotionx; python_version >= '3.10'",
 ]
 audio-transcription = [
     "nemo-toolkit[asr]",
     "moviepy",
     "youtube-transcript-api",
-    "pytube; python_version >= '3.11'",
+    "yt-dlp",
     "dailymotionx; python_version >= '3.10'",
 ]
 document-intelligence = [
@@ -89,7 +89,7 @@ document-intelligence = [
 ]
 video-platforms = [
     "youtube-transcript-api",
-    "pytube; python_version >= '3.11'",
+    "yt-dlp",
     "dailymotionx; python_version >= '3.10'",
 ]
 all = [
@@ -104,7 +104,7 @@ all = [
     "nemo-toolkit[asr]",
     "moviepy",
     "youtube-transcript-api",
-    "pytube; python_version >= '3.11'",
+    "yt-dlp",
     "dailymotionx; python_version >= '3.10'",
 ]
 

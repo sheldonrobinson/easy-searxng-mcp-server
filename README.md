@@ -262,7 +262,7 @@ The following Xberg format extras are available:
 | `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
 | `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using NVIDIA NeMo Speech ASR |
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
-| `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, pytube, and dailymotionx |
+| `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, yt-dlp, and dailymotionx |
 | `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + NeMo Speech ASR + video platforms |
 
 To install all optional dependencies:
@@ -279,7 +279,7 @@ Audio/video transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-Ne
 
 ### YouTube and Dailymotion video transcription
 
-When crawling a search result whose URL points to a YouTube or Dailymotion video, the server retrieves the video transcript instead of the page HTML. YouTube transcripts are fetched with [youtube-transcript-api](https://pypi.org/project/youtube-transcript-api/) (no API key or headless browser required), falling back to downloading the audio with [pytube](https://pypi.org/project/pytube/) and transcribing it with NeMo Speech ASR. Dailymotion transcripts use [dailymotionx](https://pypi.org/project/dailymotionx/) where available, with the same pytube/dailymotionx + NeMo ASR fallback.
+When crawling a search result whose URL points to a YouTube or Dailymotion video, the server retrieves the video transcript instead of the page HTML. YouTube transcripts are fetched with [youtube-transcript-api](https://pypi.org/project/youtube-transcript-api/) (no API key or headless browser required), falling back to downloading the audio with [yt-dlp](https://pypi.org/project/yt-dlp/) and transcribing it with NeMo Speech ASR. Dailymotion transcripts use [dailymotionx](https://pypi.org/project/dailymotionx/) where available, with dailymotionx + NeMo ASR fallback.
 
 This follows the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Install the `video-platforms` (or `all-formats`) extra to enable it:
 
@@ -303,7 +303,7 @@ Supported Dailymotion URL forms: `dailymotion.com/video/ID`, `dai.ly/ID`.
 - `nemo-toolkit[asr]` (optional) - NVIDIA NeMo Speech ASR for audio/video transcription
 - `moviepy` (optional) - Video audio track extraction for video transcription
 - `youtube-transcript-api` (optional) - YouTube transcript retrieval without an API key
-- `pytube` (optional) - YouTube audio downloader used as fallback (Python 3.11+)
+- `yt-dlp` (optional) - Audio/video downloader used as YouTube/Dailymotion fallback
 - `dailymotionx` (optional) - Dailymotion video downloader used as fallback (Python 3.10+)
 - `ctranslate2`, `huggingface-hub`, `transformers` (optional) - Local smart embeddings
 - `pydantic` - Data validation

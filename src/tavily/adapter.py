@@ -41,9 +41,9 @@ except ImportError:
     YouTubeTranscriptApi = None
 
 try:
-    from pytube import YouTube
+    import yt_dlp
 except ImportError:
-    YouTube = None
+    yt_dlp = None
 
 try:
     import dailymotionx
@@ -369,7 +369,7 @@ class _YouTubeTranscript:
     ) -> str:
         """Fetch transcript for a YouTube video.
 
-        Tries youtube-transcript-api first, then falls back to pytube
+        Tries youtube-transcript-api first, then falls back to yt-dlp
         audio download + NeMo Speech ASR.
         """
         video_id = self.extract_video_id(url)
@@ -393,32 +393,34 @@ class _YouTubeTranscript:
                 # Fall through to yt-dlp + ASR
                 pass
 
-        # Fallback: download audio with pytube and transcribe with NeMo ASR
-        if YouTube is not None and ASRModel is not None:
+        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
+        if yt_dlp is not None and ASRModel is not None:
             try:
-                return self._transcribe_via_pytube(url, language)
+                return self._transcribe_via_yt_dlp(url, language)
             except Exception as exc:  # pylint: disable=broad-except
                 return f"[YouTube transcript failed: {exc}]"
 
         return "[YouTube transcript unavailable]"
 
-    def _transcribe_via_pytube(
+    def _transcribe_via_yt_dlp(
         self, url: str, language: Optional[str] = None
     ) -> str:
-        """Download YouTube audio with pytube and transcribe with NeMo ASR."""
+        """Download YouTube audio with yt-dlp and transcribe with NeMo ASR."""
         import shutil
         import tempfile
 
-        if YouTube is None:
-            raise RuntimeError("pytube is not installed")
+        tmpdir = tempfile.mkdtemp(prefix="yt-dlp-")
+        ydl_opts = {
+            "format": "bestaudio/best",
+            "outtmpl": os.path.join(tmpdir, "audio.%(ext)s"),
+            "quiet": True,
+            "no_warnings": True,
+        }
 
-        tmpdir = tempfile.mkdtemp(prefix="pytube-")
         try:
-            yt = YouTube(url)
-            stream = yt.streams.filter(only_audio=True).first()
-            if stream is None:
-                raise RuntimeError("No audio stream available")
-            audio_path = stream.download(output_path=tmpdir)
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                audio_path = ydl.prepare_filename(info)
 
             asr = _NemoSpeechASR()
             with open(audio_path, "rb") as f:

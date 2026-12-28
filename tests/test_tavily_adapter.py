@@ -410,18 +410,18 @@ class YouTubeTranscriptTests(unittest.TestCase):
     @patch.object(adapter, "YouTubeTranscriptApi")
     def test_get_transcript_api_failure_returns_unavailable(self, mock_api):
         mock_api.get_transcript.side_effect = Exception("no transcript")
-        with patch.object(adapter, "YouTube", None):
+        with patch.object(adapter, "yt_dlp", None):
             yt = adapter._YouTubeTranscript()
             result = yt.get_transcript(
                 "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
             )
             self.assertEqual(result, "[YouTube transcript unavailable]")
 
-    def test_get_transcript_falls_back_to_pytube(self):
+    def test_get_transcript_falls_back_to_yt_dlp(self):
         with patch.object(adapter, "YouTubeTranscriptApi") as mock_api, \
-             patch.object(adapter, "YouTube", Mock()), \
+             patch.object(adapter, "yt_dlp", Mock()), \
              patch.object(adapter, "ASRModel", Mock()), \
-             patch.object(adapter._YouTubeTranscript, "_transcribe_via_pytube") as mock_transcribe:
+             patch.object(adapter._YouTubeTranscript, "_transcribe_via_yt_dlp") as mock_transcribe:
             mock_api.get_transcript.side_effect = Exception("no transcript")
             mock_transcribe.return_value = "### YouTube Transcript:\nFallback audio"
             yt = adapter._YouTubeTranscript()
@@ -465,7 +465,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
         )
 
     @patch.object(adapter, "dailymotionx", None)
-    @patch.object(adapter, "YouTube", None)
+    @patch.object(adapter, "yt_dlp", None)
     def test_get_transcript_unavailable_when_no_deps(self):
         dm = adapter._DailymotionTranscript()
         result = dm.get_transcript(
@@ -475,7 +475,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
 
     def test_get_transcript_falls_back_to_dailymotionx(self):
         with patch.object(adapter, "dailymotionx", Mock()), \
-             patch.object(adapter, "YouTube", Mock()), \
+             patch.object(adapter, "yt_dlp", Mock()), \
              patch.object(adapter, "ASRModel", Mock()), \
              patch.object(adapter._DailymotionTranscript, "_transcribe_via_dailymotionx") as mock_transcribe:
             mock_transcribe.return_value = "### Dailymotion Transcript:\nFallback audio"
@@ -490,7 +490,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
 
     def test_get_transcript_prepends_title(self):
         with patch.object(adapter, "dailymotionx", Mock()), \
-             patch.object(adapter, "YouTube", Mock()), \
+             patch.object(adapter, "yt_dlp", Mock()), \
              patch.object(adapter, "ASRModel", Mock()), \
              patch.object(adapter._DailymotionTranscript, "_transcribe_via_dailymotionx") as mock_transcribe, \
              patch.object(adapter._DailymotionTranscript, "_fetch_title") as mock_title:
