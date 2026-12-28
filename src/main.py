@@ -597,6 +597,18 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    # Windows stdio: reconfigure stdout/stderr to UTF-8 so the MCP stdio
+    # transport does not crash with OSError: [Errno 22] Invalid argument
+    # on flush when writing non-ASCII or certain byte sequences to the
+    # Windows console (default encoding is often cp1252).
+    if sys.platform == "win32":
+        for _stream in (sys.stdout, sys.stderr):
+            if _stream is not None:
+                try:
+                    _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+                except (AttributeError, OSError, ValueError):
+                    pass
+
     # Determine embeddings configuration
     if args.embeddings_url:
         embeddings_url = args.embeddings_url
