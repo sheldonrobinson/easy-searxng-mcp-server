@@ -24,7 +24,7 @@ Search, and Brave Search.
 - **Tavily-Compatible Adapter**: Provides a Tavily-compatible interface
   (`TavilyAdapter`) that wraps SearXNG results in Tavily's response format.
 - **Web Content Extraction**: Uses Trafilatura for HTML article extraction and
-  optional MarkItDown conversion for supported documents and HTML fallback.
+  optional Xberg document-intelligence conversion for supported documents and HTML fallback.
 - **Smart VectorRAG Reranking**: Optional `--smart` semantic reranking with
   local CTranslate2 Hugging Face models or OpenAI-compatible embeddings.
 - **Embedded SearXNG**: Optional embedded local SearXNG web app via
@@ -245,24 +245,20 @@ Or with explicit URL:
 
 When result crawling is enabled, the server uses
 [Trafilatura](https://pypi.org/project/trafilatura/) to extract the main text
-from HTML pages. [MarkItDown](https://pypi.org/project/markitdown/) is the
-fallback HTML converter and converts supported non-HTML documents when the
-`markitdown` extra is installed. BeautifulSoup remains a final HTML fallback.
+from HTML pages. [Xberg](https://pypi.org/project/xberg/) is the
+fallback document-intelligence engine and converts supported non-HTML documents
+when the `xberg` extra is installed. BeautifulSoup remains a final HTML fallback.
 Responses that cannot be converted return the search snippet without failing
 the overall search.
 
-The following MarkItDown format extras are available:
+The following Xberg format extras are available:
 
-| Format | Installation | Description |
+| Extra | Installation | Description |
 | :--- | :--- | :--- |
-| `[pptx]` | `pip install 'easy-searxng-mcp-server[pptx]'` | PowerPoint files |
-| `[docx]` | `pip install 'easy-searxng-mcp-server[docx]'` | Word files |
-| `[xlsx]` | `pip install 'easy-searxng-mcp-server[xlsx]'` | Excel files (newer) |
-| `[xls]` | `pip install 'easy-searxng-mcp-server[xls]'` | Excel files (older) |
-| `[pdf]` | `pip install 'easy-searxng-mcp-server[pdf]'` | PDF files |
-| `[outlook]` | `pip install 'easy-searxng-mcp-server[outlook]'` | Outlook messages |
-| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio transcription (wav, mp3) using FasterWhisper |
-| `[youtube-transcription]` | `pip install 'easy-searxng-mcp-server[youtube-transcription]'` | YouTube video transcription |
+| `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
+| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio transcription (wav, mp3, m4a, ogg, webm, mp4) using NVIDIA NeMo Speech ASR |
+| `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
+| `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + NeMo Speech ASR |
 
 To install all optional dependencies:
 ```bash
@@ -274,18 +270,19 @@ Or via uvx:
 uvx --from 'easy-searxng-mcp-server[all-formats]' easy-searxng-mcp-server
 ```
 
-Audio transcription uses [FasterWhisper](https://github.com/SYSTRAN/faster-whisper) for high-performance speech recognition. The Whisper base model is bundled with the package, so no internet download is required. The model size can be configured via the `WHISPER_MODEL` environment variable (default: `base`, falls back to downloaded model if bundled not found).
+Audio transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for high-performance automatic speech recognition (ASR). The Parakeet CTC base model is bundled with the package, so no internet download is required. The model can be configured via the `NEMO_ASR_MODEL` environment variable (default: `nvidia/parakeet-ctc-0.6b-en`, falls back to downloaded model if bundled not found).
 
 ## Dependencies
 
-- Python 3.8+
+- Python 3.12+
 - `searxng` - Core SearXNG client and MCP server
 - `uvicorn`, `starlette`, `sse-starlette`, `anyio` - Streamable HTTP transport
 - `flask`, `waitress` - Web server for embedded mode
 - `aiohttp` - Asynchronous HTTP fetching for the Tavily adapter
 - `trafilatura` - Main-text extraction from crawled HTML
 - `beautifulsoup4` - Final fallback for HTML extraction
-- `markitdown` (optional) - Markdown conversion for documents and HTML
+- `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)
+- `nemo-toolkit[asr]` (optional) - NVIDIA NeMo Speech ASR for audio transcription
 - `ctranslate2`, `huggingface-hub`, `transformers` (optional) - Local smart embeddings
 - `pydantic` - Data validation
 - `pyyaml`, `platformdirs` - Configuration

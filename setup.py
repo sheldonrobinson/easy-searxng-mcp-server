@@ -1,7 +1,7 @@
 """Setup script for easy-searxng-mcp-server.
 
 Provides a custom install command that runs a post-install script to
-download the faster-whisper base model when the audio-transcription extra
+download the NeMo Speech ASR model when the audio-transcription extra
 is enabled.
 
 Works alongside pyproject.toml which defines the project metadata.

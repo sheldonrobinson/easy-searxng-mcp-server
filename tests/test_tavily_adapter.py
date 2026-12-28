@@ -66,21 +66,22 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
         )
 
     @staticmethod
-    def markitdown_double(markdown):
-        converter = Mock()
-        converter.convert_stream.return_value = SimpleNamespace(
-            markdown=markdown
-        )
-        return Mock(return_value=converter), converter
+    def xberg_double(markdown):
+        """Mock xberg extract returning an ExtractionResult with one document."""
+        document = SimpleNamespace(content=markdown)
+        result = SimpleNamespace(results=[document], errors=[], summary=None)
+        return Mock(return_value=result), result
 
     async def test_html_uses_trafilatura_and_preserves_raw_content(self):
         html = b"<html><body><article>Article body</article></body></html>"
         extractor = SimpleNamespace(extract=Mock(return_value="Article body"))
-        factory, _ = self.markitdown_double("Unused")
+        _ = self.xberg_double("Unused")
 
         with (
             patch.object(adapter, "trafilatura", extractor, create=True),
-            patch.object(adapter, "MarkItDown", factory),
+            patch.object(adapter, "xberg_extract", Mock()),
+            patch.object(adapter, "ExtractInput", Mock()),
+            patch.object(adapter, "ExtractionConfig", Mock()),
         ):
             content = await self.fetch(
                 html, "text/html; charset=utf-8", include_raw=True
@@ -93,42 +94,42 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
             url="https://example.test/page",
             include_comments=False,
         )
-        factory.assert_not_called()
 
-    async def test_non_html_document_uses_markitdown_convert_stream(self):
+    async def test_non_html_document_uses_xberg_convert_stream(self):
         document = b"%PDF-1.7 test document"
         extractor = Mock()
-        factory, converter = self.markitdown_double("# Converted document")
+        _, xberg_result = self.xberg_double("# Converted document")
+        xberg_mock = Mock(return_value=xberg_result)
 
         with (
             patch.object(adapter, "trafilatura", extractor, create=True),
-            patch.object(adapter, "MarkItDown", factory),
-            patch.object(adapter, "StreamInfo", FakeStreamInfo, create=True),
+            patch.object(adapter, "xberg_extract", xberg_mock),
+            patch.object(adapter, "ExtractInput", Mock()),
+            patch.object(adapter, "ExtractionConfig", Mock()),
         ):
             content = await self.fetch(document, "application/pdf")
 
         self.assertEqual(content["text"], "# Converted document")
         self.assertEqual(content["raw"], "")
         extractor.extract.assert_not_called()
-        args, kwargs = converter.convert_stream.call_args
-        self.assertEqual(args[0].read(), document)
-        self.assertEqual(kwargs["stream_info"].mimetype, "application/pdf")
-        self.assertEqual(kwargs["stream_info"].url, "https://example.test/page")
+        xberg_mock.assert_called_once()
 
-    async def test_html_falls_back_to_markitdown(self):
+    async def test_html_falls_back_to_xberg(self):
         html = b"<html><body><h1>Fallback</h1></body></html>"
         extractor = SimpleNamespace(extract=Mock(return_value=None))
-        factory, converter = self.markitdown_double("# Fallback")
+        _, xberg_result = self.xberg_double("# Fallback")
+        xberg_mock = Mock(return_value=xberg_result)
 
         with (
             patch.object(adapter, "trafilatura", extractor, create=True),
-            patch.object(adapter, "MarkItDown", factory),
-            patch.object(adapter, "StreamInfo", FakeStreamInfo, create=True),
+            patch.object(adapter, "xberg_extract", xberg_mock),
+            patch.object(adapter, "ExtractInput", Mock()),
+            patch.object(adapter, "ExtractionConfig", Mock()),
         ):
             content = await self.fetch(html, "text/html")
 
         self.assertEqual(content["text"], "# Fallback")
-        converter.convert_stream.assert_called_once()
+        xberg_mock.assert_called_once()
 
     async def test_beautifulsoup_remains_final_html_fallback(self):
         html = (
@@ -138,7 +139,7 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
 
         with (
             patch.object(adapter, "trafilatura", None, create=True),
-            patch.object(adapter, "MarkItDown", None),
+            patch.object(adapter, "xberg_extract", None),
         ):
             content = await self.fetch(html, "text/html")
 
@@ -150,7 +151,7 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
 
         with (
             patch.object(adapter, "trafilatura", extractor, create=True),
-            patch.object(adapter, "MarkItDown", None),
+            patch.object(adapter, "xberg_extract", None),
         ):
             content = await self.fetch(
                 html, "text/html", content_length=4

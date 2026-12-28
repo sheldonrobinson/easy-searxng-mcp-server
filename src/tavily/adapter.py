@@ -24,10 +24,16 @@ except ImportError:
     trafilatura = None
 
 try:
-    from markitdown import MarkItDown, StreamInfo
+    from xberg import ExtractInput, extract as xberg_extract, ExtractionConfig
 except ImportError:
-    MarkItDown = None
-    StreamInfo = None
+    ExtractInput = None
+    xberg_extract = None
+    ExtractionConfig = None
+
+try:
+    from nemo.collections.asr.models import ASRModel
+except ImportError:
+    ASRModel = None
 
 from pydantic import BaseModel
 
@@ -123,76 +129,79 @@ def get_tavily_config(
 
 
 
-class _FasterWhisperAudioConverter:
-    """Custom audio converter for markitdown using FasterWhisper."""
-    
-    # Bundled model path (relative to package)
-    BUNDLED_MODEL_PATH = os.path.join(
-        os.path.dirname(__file__), 
-        "..", 
-        "..", 
-        "models", 
-        "models--Systran--faster-whisper-base"
+class _NemoSpeechASR:
+    """Audio transcription using NVIDIA NeMo Speech ASR."""
+
+    # Bundled model directory (relative to package)
+    BUNDLED_MODEL_DIR = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "..",
+        "models",
+        "models--nvidia--parakeet-ctc-0.6b-en",
     )
-    
-    ACCEPTED_FILE_EXTENSIONS = [".wav", ".mp3", ".m4a", ".mp4"]
+
+    ACCEPTED_FILE_EXTENSIONS = [".wav", ".mp3", ".m4a", ".mp4", ".ogg", ".webm"]
     ACCEPTED_MIME_TYPE_PREFIXES = [
         "audio/x-wav",
         "audio/mpeg",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/webm",
         "video/mp4",
     ]
-    
+
     def __init__(self):
         self._model = None
-        self._model_size = os.getenv("WHISPER_MODEL", "base")
-        self._model_path = os.getenv("WHISPER_MODEL_PATH", self.BUNDLED_MODEL_PATH)
-    
+        self._model_name = os.getenv("NEMO_ASR_MODEL", "nvidia/parakeet-ctc-0.6b-en")
+        self._model_dir = os.getenv("NEMO_ASR_MODEL_DIR", self.BUNDLED_MODEL_DIR)
+
     def _get_model(self):
         if self._model is None:
-            from faster_whisper import WhisperModel
-            
-            # Try bundled model first, fallback to download
-            if os.path.exists(self._model_path):
-                model_path = self._model_path
+            if ASRModel is None:
+                raise ImportError(
+                    "nemo-toolkit is not installed. Install the "
+                    "audio-transcription extra for NeMo Speech ASR."
+                )
+            # Try bundled model first, fallback to Hugging Face hub
+            if os.path.isdir(self._model_dir):
+                model_path = self._model_dir
             else:
-                model_path = self._model_size
-            
-            self._model = WhisperModel(
-                model_path, 
-                device="cpu", 
-                compute_type="int8"
-            )
+                model_path = self._model_name
+
+            self._model = ASRModel.from_pretrained(model_name=model_path)
         return self._model
-    
+
     def accepts(self, file_stream, stream_info, **kwargs):
         mimetype = (stream_info.mimetype or "").lower()
         extension = (stream_info.extension or "").lower()
-        
+
         if extension in self.ACCEPTED_FILE_EXTENSIONS:
             return True
-        
+
         for prefix in self.ACCEPTED_MIME_TYPE_PREFIXES:
             if mimetype.startswith(prefix):
                 return True
-        
+
         return False
-    
-    def convert(self, file_stream, stream_info, **kwargs):
-        from markitdown._base_converter import DocumentConverterResult
-        
+
+    def transcribe(self, file_stream, **kwargs):
+        """Transcribe audio bytes/stream to text using NeMo Speech ASR."""
         try:
             file_stream.seek(0)
             model = self._get_model()
-            segments, info = model.transcribe(
-                file_stream, 
-                language=kwargs.get("language", None)
+            # NeMo ASR transcribe expects a list of file paths or file-like objects
+            language = kwargs.get("language", None)
+            transcripts = model.transcribe(
+                [file_stream],
+                batch_size=1,
+                return_hypotheses=False,
+                language=language,
             )
-            text = ' '.join(s.text for s in segments if s.text.strip())
-            
-            result = f"### Audio Transcript:\n{text}" if text else "[No speech detected]"
-            return DocumentConverterResult(markdown=result)
-        except Exception as e:
-            return DocumentConverterResult(markdown=f"[Audio transcription failed: {e}]")
+            text = " ".join(t.text for t in transcripts if t and t.text.strip())
+            return f"### Audio Transcript:\n{text}" if text else "[No speech detected]"
+        except Exception as exc:  # pylint: disable=broad-except
+            return f"[Audio transcription failed: {exc}]"
 
 
 class _VectorRAG:
@@ -439,47 +448,70 @@ class TavilyAdapter:
         del self._search_func
 
     @staticmethod
-    def _convert_with_markitdown(
+    async def _convert_with_xberg(
         body: bytes, media_type: str, encoding: str, url: str
     ) -> str:
-        """Convert a fetched response body to Markdown when supported."""
-        if MarkItDown is None:
+        """Convert a fetched response body to Markdown using Xberg.
+
+        Audio/video inputs are transcribed with NVIDIA NeMo Speech ASR before
+        Xberg document extraction, so spoken content is captured as text.
+        """
+        if xberg_extract is None:
             return ""
 
-        try:
-            md = MarkItDown()
-            md.enable_plugins()
+        # Transcribe audio/video first so Xberg receives text it can embed.
+        if media_type and (
+            media_type.startswith("audio/") or media_type.startswith("video/")
+        ):
             try:
-                from faster_whisper import WhisperModel  # noqa: F401
-
-                md.register_converter(_FasterWhisperAudioConverter())
-            except ImportError:
+                asr = _NemoSpeechASR()
+                fake_si = type(
+                    "SI", (), {"mimetype": media_type, "extension": ""}
+                )()
+                if asr.accepts(None, fake_si):
+                    loop = asyncio.get_event_loop()
+                    return await loop.run_in_executor(
+                        None, asr.transcribe, io.BytesIO(body)
+                    )
+            except Exception:
                 pass
 
-            stream_info = None
-            if StreamInfo is not None:
-                stream_info = StreamInfo(
-                    mimetype=media_type or None,
-                    charset=(
-                        encoding
-                        if media_type.startswith("text/")
-                        else None
-                    ),
-                    url=url,
-                )
-            conversion_options = (
-                {"stream_info": stream_info}
-                if stream_info is not None
-                else {"url": url}
-            )
-            result = md.convert_stream(
-                io.BytesIO(body), **conversion_options
-            )
-            return (
-                getattr(result, "markdown", "")
-                or getattr(result, "text_content", "")
-                or ""
-            )
+        try:
+
+            def _run_xberg_sync() -> str:
+                """Run xberg's async extract in a fresh event loop thread.
+
+                Handles both real async extract functions and mocked (sync)
+                callables used in tests.
+                """
+                import asyncio
+
+                new_loop = asyncio.new_event_loop()
+                try:
+                    asyncio.set_event_loop(new_loop)
+                    result = xberg_extract(
+                        ExtractInput(
+                            kind="bytes",
+                            bytes=body,
+                            mime_type=media_type
+                            or "application/octet-stream",
+                        ),
+                        ExtractionConfig(),
+                    )
+                    if asyncio.iscoroutine(result):
+                        output = new_loop.run_until_complete(result)
+                    else:
+                        output = result
+                finally:
+                    new_loop.close()
+
+                if not output or not output.results:
+                    return ""
+                document = output.results[0]
+                return getattr(document, "content", "") or ""
+
+            loop = asyncio.get_event_loop()
+            return await loop.run_in_executor(None, _run_xberg_sync)
         except Exception:
             return ""
 
@@ -531,7 +563,7 @@ class TavilyAdapter:
                         text = ""
 
                 if not text:
-                    text = TavilyAdapter._convert_with_markitdown(
+                    text = await TavilyAdapter._convert_with_xberg(
                         body, media_type, encoding, url
                     )
 
