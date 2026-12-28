@@ -19,6 +19,7 @@ fails, an inline pure-Python PoW is used instead.
 import hashlib
 import http.cookiejar
 import json
+import logging
 import re
 import sys
 import time
@@ -27,12 +28,35 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional, Tuple
 
+logger = logging.getLogger(__name__)
+
 # A browser-ish UA for the challenge page request.
 _UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
 # Wall-clock time budget for a single inline PoW solve. The inline PoW is the
 # fallback path, so it must stay bounded.
-_MAX_INLINE_SECONDS = 30.0
+_MAX_INLINE_SECONDS = 60.0
+
+
+class AnubisError(Exception):
+    """Raised when an Anubis challenge cannot be solved.
+
+    Attributes:
+        stage: Human-readable description of the solving stage that failed
+            (e.g. ``"challenge parsing"``, ``"proof of work"``,
+            ``"pass-challenge"``, ``"cookie extraction"``).
+        cause: The underlying exception, if any.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        stage: str = "",
+        cause: Optional[Exception] = None,
+    ):
+        super().__init__(message)
+        self.stage = stage
+        self.cause = cause
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -62,15 +86,30 @@ def _inline_pow(
     """
     if not isinstance(chal, str) or difficulty < 0:
         return None
+    if difficulty == 0:
+        # No PoW required
+        return 0, hashlib.sha256(chal.encode()).hexdigest()
     target = "0" * difficulty
     nonce = 0
     start = time.time()
     while True:
         hash_hex = hashlib.sha256(f"{chal}{nonce}".encode()).hexdigest()
         if hash_hex.startswith(target):
+            logger.info(
+                "Inline PoW solved: nonce=%d difficulty=%d elapsed=%.1fs",
+                nonce,
+                difficulty,
+                time.time() - start,
+            )
             return nonce, hash_hex
         nonce += 1
         if nonce & 0xFF == 0 and time.time() - start > max_seconds:
+            logger.warning(
+                "Inline PoW timed out after %.1fs (difficulty=%d, tried %d nonces)",
+                max_seconds,
+                difficulty,
+                nonce,
+            )
             return None
 
 
@@ -83,11 +122,20 @@ def _parse_challenge(body: str) -> Optional[Tuple[str, str, int, str]]:
 
     Returns (challenge_id, algorithm, difficulty, challenge_data) or None.
     """
-    if "anubis_challenge" in body.lower():
-        start = body.find("anubis_challenge")
-        end = body.find("</script>", start)
+    lower = body.lower()
+
+    # Look for the challenge script tag by various id/attribute patterns
+    script_start = -1
+    for marker in ("anubis_challenge", "anubis-challenge", "anubisChallenge"):
+        idx = lower.find(marker)
+        if idx != -1:
+            script_start = idx
+            break
+
+    if script_start != -1:
+        end = body.find("</script>", script_start)
         end = end if end != -1 else len(body)
-        raw = body[start:end]
+        raw = body[script_start:end]
         brace = raw.find("{")
         if brace != -1:
             try:
@@ -104,8 +152,19 @@ def _parse_challenge(body: str) -> Optional[Tuple[str, str, int, str]]:
                         challenge_data = str(challenge.get("randomData") or "")
                         challenge_id = str(challenge.get("id") or "")
                         if challenge_data:
+                            logger.debug(
+                                "Parsed object challenge: id=%s algo=%s diff=%d",
+                                challenge_id,
+                                algorithm,
+                                difficulty,
+                            )
                             return challenge_id, algorithm, difficulty, challenge_data
                     elif isinstance(challenge, str) and challenge:
+                        logger.debug(
+                            "Parsed string challenge: algo=%s diff=%d",
+                            algorithm,
+                            difficulty,
+                        )
                         return "", algorithm, difficulty, challenge
 
     # Regex fallback (legacy string format / loosely-formed pages)
@@ -113,6 +172,11 @@ def _parse_challenge(body: str) -> Optional[Tuple[str, str, int, str]]:
     m_diff = re.search(r'"difficulty"\s*:\s*(\d+)', body)
     m_alg = re.search(r'"algorithm"\s*:\s*"([^"]+)"', body)
     if m_chal and m_diff:
+        logger.debug(
+            "Regex-parsed challenge: algo=%s diff=%d",
+            m_alg.group(1) if m_alg else "fast",
+            int(m_diff.group(1)),
+        )
         return (
             "",
             m_alg.group(1) if m_alg else "fast",
@@ -176,12 +240,13 @@ def _primary_pow_solver() -> Callable[[str, int], Optional[Tuple[int, str]]]:
 def solve_cookie(
     endpoint: str,
     resolver: Optional[Callable[[str, int], Optional[Tuple[int, str]]]] = None,
-) -> Optional[str]:
+) -> str:
     """Solve an Anubis challenge at `endpoint` and return the cookie string.
 
     `resolver(chal, difficulty) -> (nonce, hash_hex) | None` is the native
     PoW step. The returned cookie string is suitable for an ``aiohttp``
-    ``Cookie`` header; None when the challenge cannot be solved.
+    ``Cookie`` header. Raises :exc:`AnubisError` when the challenge cannot
+    be solved, with ``stage`` indicating where the failure occurred.
     """
     base = _base_url(endpoint)
     jar = http.cookiejar.CookieJar()
@@ -199,13 +264,7 @@ def solve_cookie(
     )
 
     def fetch(url, follow_redirects=True):
-        """Fetch `url`; return the decoded body, or None on failure.
-
-        When ``follow_redirects`` is False (pass-challenge), 3xx responses
-        are treated as success because the Set-Cookie header is already in
-        the jar; anything else that is not 2xx/3xx, or any transport
-        error, is None.
-        """
+        """Fetch `url`; return the decoded body, or raise AnubisError."""
         opener = _opener if follow_redirects else _no_redirect_opener
         req = urllib.request.Request(url, headers={"User-Agent": _UA})
         try:
@@ -214,25 +273,48 @@ def solve_cookie(
         except urllib.error.HTTPError as e:
             if not follow_redirects and 300 <= e.code < 400:
                 return ""
-            return None
-        except Exception:
-            return None
+            raise AnubisError(
+                f"HTTP {e.code} fetching {url}",
+                stage="fetch",
+                cause=e,
+            )
+        except Exception as e:
+            raise AnubisError(
+                f"Transport error fetching {url}: {e}",
+                stage="fetch",
+                cause=e,
+            )
 
     # 1. Fetch the challenge page (follow redirects in case it's behind one).
+    logger.info("Fetching Anubis challenge page: %s", endpoint)
     body = fetch(endpoint, follow_redirects=True)
-    if body is None:
-        return None
 
     if "anubis_challenge" not in body.lower():
-        return None
+        raise AnubisError(
+            "No Anubis challenge found on page",
+            stage="challenge detection",
+        )
 
     parsed = _parse_challenge(body)
     if parsed is None:
-        return None
+        raise AnubisError(
+            "Could not parse Anubis challenge payload from page",
+            stage="challenge parsing",
+        )
     challenge_id, algorithm, difficulty, challenge_data = parsed
 
     if not challenge_data:
-        return None
+        raise AnubisError(
+            "Challenge payload is empty",
+            stage="challenge parsing",
+        )
+
+    logger.info(
+        "Anubis challenge: algorithm=%s difficulty=%d has_id=%s",
+        algorithm,
+        difficulty,
+        bool(challenge_id),
+    )
 
     # 2. metarefresh: fetch the inner URL the challenge page points at.
     if algorithm == "metarefresh":
@@ -242,13 +324,22 @@ def solve_cookie(
             r"url=[\"']?(/[^\"'<\s]+|https?://[^\"'<\s]+)[\"']?", body
         )
         if not m:
-            return None
+            raise AnubisError(
+                "Could not find metarefresh target URL in challenge page",
+                stage="metarefresh",
+            )
         target = m.group(1).replace("&amp;", "&")
         inner = target if target.startswith("http") else base + target
+        logger.info("Following metarefresh to: %s", inner)
         time.sleep(1.0)
-        if fetch(inner, follow_redirects=True) is None:
-            return None
-        return _cookie_from_jar(jar) or None
+        fetch(inner, follow_redirects=True)
+        cookie = _cookie_from_jar(jar)
+        if not cookie:
+            raise AnubisError(
+                "No cookie received after metarefresh",
+                stage="cookie extraction",
+            )
+        return cookie
 
     # 3. preact: no nonce search, just the hash of randomData.
     if algorithm == "preact":
@@ -264,19 +355,35 @@ def solve_cookie(
                 }
             )
         )
-        if fetch(url, follow_redirects=False) is None:
-            return None
-        return _cookie_from_jar(jar) or None
+        logger.info("Submitting preact pass-challenge")
+        fetch(url, follow_redirects=False)
+        cookie = _cookie_from_jar(jar)
+        if not cookie:
+            raise AnubisError(
+                "No cookie received after preact pass-challenge",
+                stage="cookie extraction",
+            )
+        return cookie
 
     # 4. fast / slow: PoW search.
+    logger.info("Starting PoW solve (difficulty=%d)", difficulty)
     result = None
     if resolver is not None:
-        result = resolver(challenge_data, difficulty)
+        try:
+            result = resolver(challenge_data, difficulty)
+        except Exception as e:  # pylint: disable=broad-except
+            logger.warning("Native PoW resolver failed: %s", e)
+            result = None
     if result is None:
+        logger.info("Falling back to inline Python PoW")
         result = _inline_pow(challenge_data, difficulty)
     if result is None:
-        return None
+        raise AnubisError(
+            f"Proof of work failed (difficulty={difficulty})",
+            stage="proof of work",
+        )
     nonce, hash_hex = result
+    logger.info("PoW solved: nonce=%d", nonce)
 
     time.sleep(1.0)
     params = {
@@ -291,12 +398,22 @@ def solve_cookie(
         f"{base}/.within.website/x/cmd/anubis/api/pass-challenge?"
         + urllib.parse.urlencode(params)
     )
-    if fetch(url, follow_redirects=False) is None:
-        return None
-    return _cookie_from_jar(jar) or None
+    logger.info("Submitting pass-challenge")
+    fetch(url, follow_redirects=False)
+    cookie = _cookie_from_jar(jar)
+    if not cookie:
+        raise AnubisError(
+            "No cookie received after pass-challenge submission",
+            stage="cookie extraction",
+        )
+    logger.info("Anubis challenge solved successfully")
+    return cookie
 
 
-def primary_solve_cookie(endpoint: str) -> Optional[str]:
+def primary_solve_cookie(endpoint: str) -> str:
     """Solve an Anubis challenge at `endpoint` using the native backend for
-    this platform, with the inline nibble-PoW flow as fallback."""
+    this platform, with the inline nibble-PoW flow as fallback.
+
+    Raises :exc:`AnubisError` when the challenge cannot be solved.
+    """
     return solve_cookie(endpoint, resolver=_primary_pow_solver())
