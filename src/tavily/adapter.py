@@ -41,14 +41,14 @@ except ImportError:
     YouTubeTranscriptApi = None
 
 try:
-    import yt_dlp
+    from pytube import YouTube
 except ImportError:
-    yt_dlp = None
+    YouTube = None
 
 try:
-    import dailymotion
+    import dailymotionx
 except ImportError:
-    dailymotion = None
+    dailymotionx = None
 
 from pydantic import BaseModel
 
@@ -369,7 +369,7 @@ class _YouTubeTranscript:
     ) -> str:
         """Fetch transcript for a YouTube video.
 
-        Tries youtube-transcript-api first, then falls back to yt-dlp
+        Tries youtube-transcript-api first, then falls back to pytube
         audio download + NeMo Speech ASR.
         """
         video_id = self.extract_video_id(url)
@@ -393,34 +393,32 @@ class _YouTubeTranscript:
                 # Fall through to yt-dlp + ASR
                 pass
 
-        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
-        if yt_dlp is not None and ASRModel is not None:
+        # Fallback: download audio with pytube and transcribe with NeMo ASR
+        if YouTube is not None and ASRModel is not None:
             try:
-                return self._transcribe_via_yt_dlp(url, language)
+                return self._transcribe_via_pytube(url, language)
             except Exception as exc:  # pylint: disable=broad-except
                 return f"[YouTube transcript failed: {exc}]"
 
         return "[YouTube transcript unavailable]"
 
-    def _transcribe_via_yt_dlp(
+    def _transcribe_via_pytube(
         self, url: str, language: Optional[str] = None
     ) -> str:
-        """Download YouTube audio with yt-dlp and transcribe with NeMo ASR."""
+        """Download YouTube audio with pytube and transcribe with NeMo ASR."""
         import shutil
         import tempfile
 
-        tmpdir = tempfile.mkdtemp(prefix="yt-dlp-")
-        ydl_opts = {
-            "format": "bestaudio/best",
-            "outtmpl": os.path.join(tmpdir, "audio.%(ext)s"),
-            "quiet": True,
-            "no_warnings": True,
-        }
+        if YouTube is None:
+            raise RuntimeError("pytube is not installed")
 
+        tmpdir = tempfile.mkdtemp(prefix="pytube-")
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                audio_path = ydl.prepare_filename(info)
+            yt = YouTube(url)
+            stream = yt.streams.filter(only_audio=True).first()
+            if stream is None:
+                raise RuntimeError("No audio stream available")
+            audio_path = stream.download(output_path=tmpdir)
 
             asr = _NemoSpeechASR()
             with open(audio_path, "rb") as f:
@@ -480,7 +478,7 @@ class _DailymotionTranscript:
     ) -> str:
         """Fetch transcript for a Dailymotion video.
 
-        Tries the dailymotion SDK first, then falls back to yt-dlp
+        Tries dailymotionx first, then falls back to dailymotionx
         audio download + NeMo Speech ASR.
         """
         video_id = self.extract_video_id(url)
@@ -490,10 +488,10 @@ class _DailymotionTranscript:
         language = language if language and language.lower() != "auto" else None
         video_title = self._fetch_title(video_id)
 
-        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
-        if yt_dlp is not None and ASRModel is not None:
+        # Fallback: download audio/video with dailymotionx and transcribe with NeMo ASR
+        if dailymotionx is not None and ASRModel is not None:
             try:
-                text = self._transcribe_via_yt_dlp(url, language)
+                text = self._transcribe_via_dailymotionx(url, language)
                 if video_title:
                     return f"### Dailymotion Transcript: {video_title}\n\n{text}"
                 return text
@@ -503,46 +501,43 @@ class _DailymotionTranscript:
         return "[Dailymotion transcript unavailable]"
 
     def _fetch_title(self, video_id: str) -> str:
-        """Fetch the Dailymotion video title via the SDK (best effort).
+        """Fetch the Dailymotion video title via dailymotionx (best effort).
 
-        The Dailymotion SDK does not provide transcripts, so its only useful
-        contribution is the video title, which is included in the output.
+        dailymotionx does not expose a metadata API, so this resolves the
+        video URL to confirm it exists. The title is not available.
         """
-        if dailymotion is None:
+        if dailymotionx is None:
             return ""
         try:
-            api = dailymotion.Api()
-            video = api.get("/video/" + video_id, fields="id,title")
-            if isinstance(video, dict):
-                title = video.get("title", "") or ""
-            else:
-                title = getattr(video, "title", "") or ""
-            return str(title)
+            from dailymotionx.extractor import resolve_input_url
+
+            resolve_input_url(f"https://www.dailymotion.com/video/{video_id}")
+            return ""
         except Exception:
             return ""
 
-    def _transcribe_via_yt_dlp(
+    def _transcribe_via_dailymotionx(
         self, url: str, language: Optional[str] = None
     ) -> str:
-        """Download Dailymotion audio with yt-dlp and transcribe with NeMo ASR."""
+        """Download Dailymotion video with dailymotionx and transcribe with NeMo ASR."""
         import shutil
         import tempfile
+        from pathlib import Path
 
-        tmpdir = tempfile.mkdtemp(prefix="yt-dlp-")
-        ydl_opts = {
-            "format": "bestaudio/best",
-            "outtmpl": os.path.join(tmpdir, "audio.%(ext)s"),
-            "quiet": True,
-            "no_warnings": True,
-        }
+        if dailymotionx is None:
+            raise RuntimeError("dailymotionx is not installed")
 
+        tmpdir = tempfile.mkdtemp(prefix="dailymotionx-")
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                audio_path = ydl.prepare_filename(info)
+            request = dailymotionx.DownloadRequest(
+                episode_url=url,
+                output_dir=Path(tmpdir),
+            )
+            result = dailymotionx.download_episode(request)
+            video_path = result.output_file
 
             asr = _NemoSpeechASR()
-            with open(audio_path, "rb") as f:
+            with open(video_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
                 audio_stream,
