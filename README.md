@@ -99,6 +99,7 @@ cd <path-to-source>
 | `--sxng-port` | Port for embedded SearXNG server (default: 11888). |
 | `--sxng-host` | Host for embedded SearXNG server (default: 127.0.0.1). |
 | `--smart` | Enable VectorRAG reranking with local CTranslate2 embeddings, or remote embeddings when a URL is configured. |
+| `--enable-bypass` | Enable automatic Anubis anti-bot challenge solving. When an Anubis-protected instance is encountered, the server attempts to solve the proof-of-work challenge and retries the request. Requires `pwsolve` (Windows) or `libanubis-solver` (Linux/macOS), with an inline Python fallback. Disabled by default. |
 | `--embeddings-url` | OpenAI-compatible embeddings endpoint URL. Use `openai` for the official OpenAI endpoint. |
 | `--embeddings-model` | Remote model name or local pre-converted CTranslate2 Hugging Face slug. |
 | `--embeddings-dim` | Requested/expected embedding dimension (default: 384). |
@@ -126,8 +127,10 @@ search:
 The MCP `safe_search` argument is forwarded to SearXNG as `safesearch`.
 Browser access alone does not guarantee unattended access: Anubis or similar
 anti-bot systems can return an HTML challenge with HTTP 200, and a rate-limited
-instance can return HTTP 429. When the client detects an Anubis challenge, it
-attempts to solve it locally and retries the request with the resulting cookie.
+instance can return HTTP 429. Automatic Anubis challenge solving is disabled by
+default; pass `enable-bypass` to opt in. When enabled and the client detects an
+Anubis challenge, it attempts to solve it locally and retries the request with
+the resulting cookie.
 The solver is platform-native: `pwsolve` on Windows and `libanubis-solver` on
 Linux and macOS accelerate the proof-of-work step, with a small dependency-free
 inline nibble-PoW flow as a fallback. If the challenge cannot be solved or the

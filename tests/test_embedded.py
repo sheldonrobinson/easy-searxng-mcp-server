@@ -65,7 +65,7 @@ class EmbeddedSearXNGSettingsTests(unittest.TestCase):
             ],
         )
 
-        search_port_type.assert_called_once_with()
+        search_port_type.assert_called_once_with(enable_bypass=False)
         start_embedded.assert_called_once_with(
             "127.0.0.1",
             11999,
@@ -77,7 +77,7 @@ class EmbeddedSearXNGSettingsTests(unittest.TestCase):
             ["easy-searxng-mcp-server", "--embedded"],
         )
 
-        search_port_type.assert_called_once_with()
+        search_port_type.assert_called_once_with(enable_bypass=False)
         start_embedded.assert_called_once_with(
             "127.0.0.1",
             0,

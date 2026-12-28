@@ -80,9 +80,12 @@ class FakeSession:
 
 class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
     async def search_with(
-        self, *responses, parameters=None, solve_cookie=None
+        self, *responses, parameters=None, solve_cookie=None, enable_bypass=True
     ):
-        adapter = HttpSearchAdapter("https://baresearch.org/")
+        adapter = HttpSearchAdapter(
+            "https://baresearch.org/",
+            enable_bypass=enable_bypass,
+        )
         session = FakeSession(*responses)
         self.session = session
         with patch.object(
@@ -176,6 +179,41 @@ class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
 
         self.assertIn("Anubis anti-bot challenge", str(raised.exception))
         self.assertEqual(len(self.session.requested_urls), 2)
+
+    async def test_anubis_challenge_bypass_disabled_raises_error(self):
+        # When bypass is disabled, an Anubis challenge should raise an
+        # error without attempting to solve it.
+        adapter = HttpSearchAdapter(
+            "https://baresearch.org/",
+            enable_bypass=False,
+        )
+        session = FakeSession(
+            FakeResponse(
+                "text/html; charset=utf-8",
+                body=(
+                    "<title>Making sure you&#39;re not a bot!</title>"
+                    '<script id="anubis_challenge">{}</script>'
+                ),
+            )
+        )
+        self.session = session
+        with patch.object(
+            adapter,
+            "_get_session",
+            new=AsyncMock(return_value=session),
+        ):
+            with self.assertRaises(SearchError) as raised:
+                await adapter.search(
+                    SearchQuery("test"),
+                    SearchParameters(max_results=5),
+                )
+
+        message = str(raised.exception)
+        self.assertIn("Anubis anti-bot challenge", message)
+        self.assertIn("Bypass is disabled", message)
+        self.assertIn("--enable-bypass", message)
+        # Only one request should have been made (no retry with cookie)
+        self.assertEqual(len(self.session.requested_urls), 1)
 
     async def test_unrecognized_html_explains_json_requirement(self):
         response = FakeResponse(

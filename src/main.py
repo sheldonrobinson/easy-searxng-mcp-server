@@ -138,10 +138,11 @@ class KonnekSearchPort(SearchPort):
     slow SearXNG imports do not block the stdio handshake.
     """
 
-    def __init__(self, instance_url: Optional[str] = None):
+    def __init__(self, instance_url: Optional[str] = None, enable_bypass: bool = False):
         self._adapter: Optional[HttpSearchAdapter] = None
         self._startup_error: Optional[Exception] = None
         self._ready = threading.Event()
+        self._enable_bypass = enable_bypass
         if instance_url is not None:
             self.set_instance_url(instance_url)
 
@@ -150,6 +151,7 @@ class KonnekSearchPort(SearchPort):
         self._adapter = HttpSearchAdapter(
             instance_url=instance_url,
             timeout=30,
+            enable_bypass=self._enable_bypass,
         )
         self._ready.set()
 
@@ -550,6 +552,17 @@ def main() -> None:
         help="Host for embedded SearXNG server (default: 127.0.0.1).",
     )
     parser.add_argument(
+        "--enable-bypass",
+        action="store_true",
+        help=(
+            "Enable automatic Anubis anti-bot challenge solving. When an "
+            "Anubis-protected SearXNG instance is encountered, the server "
+            "will attempt to solve the proof-of-work challenge and retry "
+            "the request. Requires pwsolve (Windows) or libanubis-solver "
+            "(Linux/macOS), with an inline Python fallback."
+        ),
+    )
+    parser.add_argument(
         "--smart",
         action="store_true",
         help=(
@@ -636,14 +649,19 @@ def main() -> None:
     # configured much higher. Early searches wait on the deferred search port.
     if args.embedded:
         logger.info("Starting embedded SearXNG server in-process...")
-        search_port = KonnekSearchPort()
+        search_port = KonnekSearchPort(
+            enable_bypass=args.enable_bypass,
+        )
         _start_embedded_searxng_async(
             args.sxng_host,
             args.sxng_port,
             search_port,
         )
     else:
-        search_port = KonnekSearchPort(instance_url=searxng_url)
+        search_port = KonnekSearchPort(
+            instance_url=searxng_url,
+            enable_bypass=args.enable_bypass,
+        )
 
     konnek_server = KonnekMCPServer(search_port=search_port)
     mcp_server = konnek_server.server

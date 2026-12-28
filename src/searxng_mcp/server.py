@@ -17,6 +17,7 @@ async def serve(
     transport: str = "http",
     host: str = "127.0.0.1",
     port: int = 8000,
+    enable_bypass: bool = False,
 ):
     """Run an MCP server for SearXNG search.
 
@@ -26,11 +27,16 @@ async def serve(
         transport: Transport protocol ("http" or "stdio").
         host: Host to bind to (for HTTP transport).
         port: Port to bind to (for HTTP transport).
+        enable_bypass: Enable automatic Anubis anti-bot challenge solving.
     """
     from .adapters import HttpSearchAdapter
     from .client import SearchPort
 
-    adapter = HttpSearchAdapter(instance_url=instance_url, timeout=timeout)
+    adapter = HttpSearchAdapter(
+        instance_url=instance_url,
+        timeout=timeout,
+        enable_bypass=enable_bypass,
+    )
 
     class MCPSearchPort(SearchPort):
         def __init__(self, adapter: HttpSearchAdapter):

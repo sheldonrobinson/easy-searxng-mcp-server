@@ -32,10 +32,11 @@ class SearchResultCollection:
 class HttpSearchAdapter(SearchPort):
     """HTTP-based search adapter that delegates to a SearXNG instance."""
 
-    def __init__(self, instance_url: str, timeout: int = 10):
+    def __init__(self, instance_url: str, timeout: int = 10, enable_bypass: bool = False):
         self.instance_url = instance_url.rstrip("/")
         self.timeout = timeout
         self._session: Optional[aiohttp.ClientSession] = None
+        self._enable_bypass = enable_bypass
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -187,6 +188,14 @@ class HttpSearchAdapter(SearchPort):
         # Anubis challenge: solve it and retry the request with the cookie.
         anubis_exc: Optional[AnubisError] = None
         if "anubis_challenge" in body.lower():
+            if not self._enable_bypass:
+                raise self._anubis_error(
+                    AnubisError(
+                        "Bypass is disabled. Pass --enable-bypass to attempt "
+                        "automatic Anubis challenge solving.",
+                        stage="bypass disabled",
+                    )
+                )
             try:
                 cookie = await self._solve_anubis_cookie(url)
             except anubis.AnubisError as exc:
