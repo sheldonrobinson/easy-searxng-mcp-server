@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Callable, Optional, Tuple
 
 # A browser-ish UA for the challenge page request.
 _UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
@@ -39,12 +40,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _base_url(url):
+def _base_url(url: str) -> str:
     parsed = urllib.parse.urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
-def _cookie_from_jar(jar):
+def _cookie_from_jar(jar: http.cookiejar.CookieJar) -> str:
     parts = []
     for cookie in jar:
         value = (cookie.value or "").strip()
@@ -53,7 +54,9 @@ def _cookie_from_jar(jar):
     return "; ".join(parts)
 
 
-def _inline_pow(chal, difficulty, max_seconds=_MAX_INLINE_SECONDS):
+def _inline_pow(
+    chal: str, difficulty: int, max_seconds: float = _MAX_INLINE_SECONDS
+) -> Optional[Tuple[int, str]]:
     """Nibble-based PoW: sha256(chal + str(nonce)) has `difficulty`
     leading zero hex nibbles. Returns (nonce, hash_hex) or None.
     """
@@ -71,7 +74,7 @@ def _inline_pow(chal, difficulty, max_seconds=_MAX_INLINE_SECONDS):
             return None
 
 
-def _parse_challenge(body):
+def _parse_challenge(body: str) -> Optional[Tuple[str, str, int, str]]:
     """Parse the challenge payload embedded in the page.
 
     Accepts both the legacy string challenge
@@ -128,7 +131,7 @@ def _parse_challenge(body):
     return None
 
 
-def _windows_native_pow(chal, difficulty):
+def _windows_native_pow(chal: str, difficulty: int) -> Optional[Tuple[int, str]]:
     """pwsolve (native Rust) -- Windows primary PoW backend."""
     try:
         import pwsolve
@@ -141,7 +144,7 @@ def _windows_native_pow(chal, difficulty):
         return None
 
 
-def _unix_native_pow(chal, difficulty):
+def _unix_native_pow(chal: str, difficulty: int) -> Optional[Tuple[int, str]]:
     """libanubis-solver (native C) -- Linux/macOS primary PoW backend."""
     try:
         import anubis_solver as native
@@ -164,13 +167,16 @@ def _unix_native_pow(chal, difficulty):
         return None
 
 
-def _primary_pow_solver():
+def _primary_pow_solver() -> Callable[[str, int], Optional[Tuple[int, str]]]:
     if sys.platform == "win32":
         return _windows_native_pow
     return _unix_native_pow
 
 
-def solve_cookie(endpoint, resolver=None):
+def solve_cookie(
+    endpoint: str,
+    resolver: Optional[Callable[[str, int], Optional[Tuple[int, str]]]] = None,
+) -> Optional[str]:
     """Solve an Anubis challenge at `endpoint` and return the cookie string.
 
     `resolver(chal, difficulty) -> (nonce, hash_hex) | None` is the native
@@ -230,10 +236,15 @@ def solve_cookie(endpoint, resolver=None):
 
     # 2. metarefresh: fetch the inner URL the challenge page points at.
     if algorithm == "metarefresh":
-        m = re.search(r"url=/([^\"<]+)", body)
+        # Match both relative (/path) and absolute (http(s)://...) targets,
+        # optionally quoted, as emitted by the various Anubis versions.
+        m = re.search(
+            r"url=[\"']?(/[^\"'<\s]+|https?://[^\"'<\s]+)[\"']?", body
+        )
         if not m:
             return None
-        inner = base + "/" + m.group(1).replace("&amp;", "&")
+        target = m.group(1).replace("&amp;", "&")
+        inner = target if target.startswith("http") else base + target
         time.sleep(1.0)
         if fetch(inner, follow_redirects=True) is None:
             return None
@@ -285,7 +296,7 @@ def solve_cookie(endpoint, resolver=None):
     return _cookie_from_jar(jar) or None
 
 
-def primary_solve_cookie(endpoint):
+def primary_solve_cookie(endpoint: str) -> Optional[str]:
     """Solve an Anubis challenge at `endpoint` using the native backend for
     this platform, with the inline nibble-PoW flow as fallback."""
     return solve_cookie(endpoint, resolver=_primary_pow_solver())

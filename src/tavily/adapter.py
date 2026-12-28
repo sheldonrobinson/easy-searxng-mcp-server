@@ -148,7 +148,7 @@ class _NemoSpeechASR:
     """Audio/video transcription using NVIDIA NeMo Speech ASR.
 
     Video files are processed by extracting the audio track with MoviePy
-    before transcription, following the approach used by mcp-youtube-transcript.
+    before transcription.
     """
 
     # Bundled model directory (relative to package)
@@ -214,7 +214,6 @@ class _NemoSpeechASR:
     def _extract_audio_from_video(self, file_stream, **kwargs):
         """Extract audio from a video file using MoviePy and return a WAV stream.
 
-        Follows the pattern from mcp-youtube-transcript and MoviePy:
             video = mp.VideoFileClip("video.mp4")
             audio = video.audio
             audio.write_audiofile("audio.wav")
@@ -587,11 +586,19 @@ class _VectorRAG:
         self._db = None
         self._table = None
         self._tmpdir = None
+        self._zvec = None
+        self._http_session = None
 
     async def __aenter__(self):
         import zvec
 
-        self._tmpdir = tempfile.mkdtemp(prefix="easy-searxng-rag_")
+        # zvec's create_and_open requires a path that does not exist yet;
+        # it creates the directory itself. A uuid-suffixed name inside the
+        # system temp dir keeps concurrent instances isolated without a
+        # create-then-remove race.
+        self._tmpdir = os.path.join(
+            tempfile.gettempdir(), f"easy-searxng-rag_{uuid.uuid4().hex}"
+        )
         try:
             dim = self._dim if self._dim > 0 else DEFAULT_EMBEDDINGS_DIM
             fields = [
@@ -614,6 +621,9 @@ class _VectorRAG:
             )
             self._db = zvec.create_and_open(self._tmpdir, schema)
             self._table = self._db
+            # Keep the module reference so add_results/rerank can build
+            # zvec.Doc / zvec.Query objects after __aenter__ returns.
+            self._zvec = zvec
         except Exception:
             # Clean up the temp dir if collection creation fails
             import shutil
@@ -622,11 +632,23 @@ class _VectorRAG:
             self._tmpdir = None
             self._db = None
             self._table = None
+            self._zvec = None
             raise
         return self
 
     async def __aexit__(self, *exc):
-        # Close the zvec collection first to release file locks
+        # Close the cached embeddings HTTP session first.
+        if self._http_session is not None:
+            session, self._http_session = self._http_session, None
+            close = getattr(session, "close", None)
+            if close is not None:
+                try:
+                    result = close()
+                    if asyncio.iscoroutine(result):
+                        await result
+                except Exception:  # pylint: disable=broad-except
+                    pass
+        # Close the zvec collection next to release file locks.
         if self._db is not None:
             try:
                 self._db.close()
@@ -643,6 +665,8 @@ class _VectorRAG:
         self._encoder = None
         self._tokenizer = None
         self._tmpdir = None
+        self._zvec = None
+        self._http_session = None
 
     def _get_local_pooling(self) -> str:
         """Select the pooling used by the supported sentence encoders."""
@@ -725,24 +749,29 @@ class _VectorRAG:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        async with aiohttp.ClientSession() as session:
-            body = {
-                "input": texts,
-                "encoding_format": "float",
-            }
-            if self._model:
-                body["model"] = self._model
-            if self._dim > 0:
-                body["dimensions"] = self._dim
-            async with session.post(
-                self._embeddings_url, json=body, headers=headers
-            ) as resp:
-                if resp.status != 200:
-                    text = await resp.text()
-                    raise RuntimeError(
-                        f"Embeddings endpoint returned {resp.status}: {text}"
-                    )
-                data = await resp.json()
+        # The aiohttp session is created once per _VectorRAG instance and
+        # reused across embed calls; it is closed in __aexit__.
+        if self._http_session is None:
+            self._http_session = aiohttp.ClientSession()
+        session = self._http_session
+
+        body = {
+            "input": texts,
+            "encoding_format": "float",
+        }
+        if self._model:
+            body["model"] = self._model
+        if self._dim > 0:
+            body["dimensions"] = self._dim
+        async with session.post(
+            self._embeddings_url, json=body, headers=headers
+        ) as resp:
+            if resp.status != 200:
+                text = await resp.text()
+                raise RuntimeError(
+                    f"Embeddings endpoint returned {resp.status}: {text}"
+                )
+            data = await resp.json()
 
         items = data.get("data", [])
         if len(items) != len(texts):
@@ -776,7 +805,7 @@ class _VectorRAG:
 
         docs = []
         for i, r in enumerate(results):
-            doc = zvec.Doc(
+            doc = self._zvec.Doc(
                 id=str(uuid.uuid4()),
                 vectors={"embedding": vectors[i]},
                 fields={
@@ -799,7 +828,9 @@ class _VectorRAG:
         query_array = np.array(query_embedding, dtype=np.float32)
         docs = self._table.query(
             queries=[
-                zvec.Query(field_name="embedding", vector=query_array.tolist())
+                self._zvec.Query(
+                    field_name="embedding", vector=query_array.tolist()
+                )
             ],
             topk=top_k,
             output_fields=["id", "url", "title", "content", "text", "score"],

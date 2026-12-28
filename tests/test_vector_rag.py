@@ -124,34 +124,95 @@ class VectorRAGRemoteTests(IsolatedAsyncioTestCase):
 
 class VectorRAGLocalTests(IsolatedAsyncioTestCase):
     async def test_context_cleanup_uses_owned_temporary_directory(self):
-        with tempfile.TemporaryDirectory() as parent:
-            tmpdir = os.path.join(parent, "rag")
-            os.mkdir(tmpdir)
-            Path(tmpdir, "marker").write_text("data", encoding="utf-8")
-            fake_db = SimpleNamespace()  # Deliberately has no path attribute.
-            fake_zvec = SimpleNamespace(
-                create_and_open=Mock(return_value=fake_db),
-                FieldSchema=Mock(),
-                VectorSchema=Mock(),
-                CollectionSchema=Mock(),
-                Doc=Mock(),
-                Query=Mock(),
-                DataType=SimpleNamespace(STRING="string", FLOAT="float", VECTOR_FP32="vector_fp32"),
+        fake_db = SimpleNamespace(close=Mock())
+        fake_zvec = SimpleNamespace(
+            create_and_open=Mock(return_value=fake_db),
+            FieldSchema=Mock(),
+            VectorSchema=Mock(),
+            CollectionSchema=Mock(),
+            Doc=Mock(),
+            Query=Mock(),
+            DataType=SimpleNamespace(
+                STRING="string", FLOAT="float", VECTOR_FP32="vector_fp32"
+            ),
+        )
+
+        with patch.dict(sys.modules, {"zvec": fake_zvec}):
+            async with adapter._VectorRAG() as rag:
+                self.assertIs(rag._db, fake_db)
+                self.assertIs(rag._zvec, fake_zvec)
+                tmpdir = rag._tmpdir
+                # zvec create_and_open requires a path that does not yet
+                # exist; it creates the directory itself (the mock does not,
+                # so the path is absent until real zvec runs).
+                self.assertIn("easy-searxng-rag_", os.path.basename(tmpdir))
+                self.assertFalse(os.path.exists(tmpdir))
+                fake_zvec.create_and_open.assert_called_once_with(
+                    tmpdir, fake_zvec.CollectionSchema.return_value
+                )
+
+        # The owned directory is removed and state is reset on exit.
+        self.assertFalse(os.path.exists(tmpdir))
+        self.assertIsNone(rag._db)
+        self.assertIsNone(rag._tmpdir)
+        self.assertIsNone(rag._zvec)
+        fake_db.close.assert_called_once()
+
+    @staticmethod
+    def _real_zvec_available() -> bool:
+        try:
+            import zvec  # noqa: F401
+
+            return True
+        except ImportError:
+            return False
+
+    async def test_rerank_end_to_end_against_real_zvec(self):
+        """Integration test against the real zvec library (skipped when
+        zvec is not installed). Guards the create_and_open path
+        requirements, Doc/Query construction, and score conversion."""
+        if not self._real_zvec_available():
+            self.skipTest("zvec is not installed")
+
+        rag = adapter._VectorRAG(dim=2)
+        async with rag:
+            tmpdir = rag._tmpdir
+            self.assertTrue(os.path.exists(tmpdir))  # zvec created it
+
+            async def fake_embed(texts):
+                return [
+                    [1.0, 0.0] if "first" in t else [0.0, 1.0]
+                    for t in texts
+                ]
+
+            rag._embed = fake_embed
+            await rag.add_results(
+                [
+                    {
+                        "url": "https://example.test/1",
+                        "title": "One",
+                        "content": "first doc",
+                        "score": 1.0,
+                    },
+                    {
+                        "url": "https://example.test/2",
+                        "title": "Two",
+                        "content": "second doc",
+                        "score": 0.5,
+                    },
+                ]
             )
+            ranked = await rag.rerank("first", top_k=2)
 
-            with (
-                patch.dict(sys.modules, {"zvec": fake_zvec}),
-                patch.object(
-                    adapter.tempfile, "mkdtemp", return_value=tmpdir
-                ),
-            ):
-                async with adapter._VectorRAG() as rag:
-                    self.assertIs(rag._db, fake_db)
-                    self.assertTrue(os.path.exists(tmpdir))
-
-            self.assertFalse(os.path.exists(tmpdir))
-            self.assertIsNone(rag._db)
-            self.assertIsNone(rag._tmpdir)
+        self.assertEqual(len(ranked), 2)
+        self.assertEqual(ranked[0]["url"], "https://example.test/1")
+        self.assertEqual(ranked[1]["url"], "https://example.test/2")
+        # Exact vector match -> similarity 1.0 -> distance 0.0; the
+        # orthogonal document scores 0.0 -> distance 1.0.
+        self.assertAlmostEqual(ranked[0]["_distance"], 0.0, places=5)
+        self.assertAlmostEqual(ranked[1]["_distance"], 1.0, places=5)
+        self.assertFalse(os.path.exists(tmpdir))
+        self.assertIsNone(rag._db)
 
     @staticmethod
     def local_modules(model_path, encoder, tokenizer):
