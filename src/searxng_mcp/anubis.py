@@ -179,32 +179,41 @@ def solve_cookie(endpoint, resolver=None):
     """
     base = _base_url(endpoint)
     jar = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(
+
+    # Normal opener follows redirects (for the initial challenge page fetch).
+    _opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+    )
+
+    # No-redirect opener suppresses 3xx responses so the pass-challenge
+    # 302 + Set-Cookie can be captured via the cookie jar.
+    _no_redirect_opener = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(jar),
         _NoRedirect(),
     )
 
-    def fetch(url):
+    def fetch(url, follow_redirects=True):
         """Fetch `url`; return the decoded body, or None on failure.
 
-        3xx responses are treated as success (the pass-challenge call
-        answers with a redirect, and the Set-Cookie header is already in
-        the jar); anything else that is not 2xx/3xx, or any transport
+        When ``follow_redirects`` is False (pass-challenge), 3xx responses
+        are treated as success because the Set-Cookie header is already in
+        the jar; anything else that is not 2xx/3xx, or any transport
         error, is None.
         """
+        opener = _opener if follow_redirects else _no_redirect_opener
         req = urllib.request.Request(url, headers={"User-Agent": _UA})
         try:
             with opener.open(req, timeout=30) as resp:
                 return resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
-            if 300 <= e.code < 400:
+            if not follow_redirects and 300 <= e.code < 400:
                 return ""
             return None
         except Exception:
             return None
 
-    # 1. Fetch the challenge page.
-    body = fetch(endpoint)
+    # 1. Fetch the challenge page (follow redirects in case it's behind one).
+    body = fetch(endpoint, follow_redirects=True)
     if body is None:
         return None
 
@@ -226,7 +235,7 @@ def solve_cookie(endpoint, resolver=None):
             return None
         inner = base + "/" + m.group(1).replace("&amp;", "&")
         time.sleep(1.0)
-        if fetch(inner) is None:
+        if fetch(inner, follow_redirects=True) is None:
             return None
         return _cookie_from_jar(jar) or None
 
@@ -244,7 +253,7 @@ def solve_cookie(endpoint, resolver=None):
                 }
             )
         )
-        if fetch(url) is None:
+        if fetch(url, follow_redirects=False) is None:
             return None
         return _cookie_from_jar(jar) or None
 
@@ -271,7 +280,7 @@ def solve_cookie(endpoint, resolver=None):
         f"{base}/.within.website/x/cmd/anubis/api/pass-challenge?"
         + urllib.parse.urlencode(params)
     )
-    if fetch(url) is None:
+    if fetch(url, follow_redirects=False) is None:
         return None
     return _cookie_from_jar(jar) or None
 

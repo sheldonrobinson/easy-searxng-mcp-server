@@ -683,7 +683,10 @@ def main() -> None:
             log_config=None,
         )
         server = uvicorn.Server(config)
-        asyncio.run(server.serve())
+        try:
+            asyncio.run(server.serve())
+        finally:
+            asyncio.run(search_port.close())
 
     else:
         logger.error(

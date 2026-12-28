@@ -592,26 +592,46 @@ class _VectorRAG:
         import zvec
 
         self._tmpdir = tempfile.mkdtemp(prefix="easy-searxng-rag_")
-        dim = self._dim if self._dim > 0 else DEFAULT_EMBEDDINGS_DIM
-        fields = [
-            zvec.FieldSchema("id", zvec.DataType.STRING, nullable=True),
-            zvec.FieldSchema("url", zvec.DataType.STRING, nullable=True),
-            zvec.FieldSchema("title", zvec.DataType.STRING, nullable=True),
-            zvec.FieldSchema("content", zvec.DataType.STRING, nullable=True),
-            zvec.FieldSchema("text", zvec.DataType.STRING, nullable=True),
-            zvec.FieldSchema("score", zvec.DataType.FLOAT, nullable=True),
-        ]
-        vectors = [
-            zvec.VectorSchema(
-                "embedding", zvec.DataType.VECTOR_FP32, dimension=dim
-            ),
-        ]
-        schema = zvec.CollectionSchema("results", fields=fields, vectors=vectors)
-        self._db = zvec.create_and_open(self._tmpdir, schema)
-        self._table = self._db
+        try:
+            dim = self._dim if self._dim > 0 else DEFAULT_EMBEDDINGS_DIM
+            fields = [
+                zvec.FieldSchema("id", zvec.DataType.STRING, nullable=True),
+                zvec.FieldSchema("url", zvec.DataType.STRING, nullable=True),
+                zvec.FieldSchema("title", zvec.DataType.STRING, nullable=True),
+                zvec.FieldSchema("content", zvec.DataType.STRING, nullable=True),
+                zvec.FieldSchema("text", zvec.DataType.STRING, nullable=True),
+                zvec.FieldSchema("score", zvec.DataType.FLOAT, nullable=True),
+            ]
+            vectors = [
+                zvec.VectorSchema(
+                    "embedding", zvec.DataType.VECTOR_FP32, dimension=dim
+                ),
+            ]
+            schema = zvec.CollectionSchema(
+                f"results_{uuid.uuid4().hex[:8]}",
+                fields=fields,
+                vectors=vectors,
+            )
+            self._db = zvec.create_and_open(self._tmpdir, schema)
+            self._table = self._db
+        except Exception:
+            # Clean up the temp dir if collection creation fails
+            import shutil
+
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+            self._tmpdir = None
+            self._db = None
+            self._table = None
+            raise
         return self
 
     async def __aexit__(self, *exc):
+        # Close the zvec collection first to release file locks
+        if self._db is not None:
+            try:
+                self._db.close()
+            except Exception:
+                pass
         if self._tmpdir:
             import shutil
 
@@ -807,18 +827,26 @@ class _VectorRAG:
 
 
 class TavilyAdapter:
-    """Tavily-compatible adapter that uses SearXNG as backend."""
+    """Tavily-compatible adapter that uses SearXNG as backend.
 
-    __instance: Optional["TavilyAdapter"] = None
-    __adapter_config: Optional[TavilyAdapterConfig] = TavilyAdapterConfig()
+    Each instance maintains its own configuration, making it safe for
+    concurrent use by multiple MCP server instances. Use
+    ``configure_tavily_adapter`` / ``get_tavily_adapter`` for the
+    shared (singleton) access pattern, or instantiate directly for
+    isolated per-session adapters.
+    """
+
+    _shared_config: Optional[TavilyAdapterConfig] = None
 
     def __init__(
         self,
         api_key: str = "",
         search_func: Optional[Any] = None,
+        config: Optional[TavilyAdapterConfig] = None,
     ):
         self.api_key = api_key  # Not used, but kept for compatibility
         self._search_func = search_func
+        self._config = config  # Stored for future use; crawl() takes all params explicitly
 
     @property
     def search_func(self) -> Optional[Any]:
@@ -1195,19 +1223,17 @@ class TavilyAdapter:
             request_id=request_id,
         )
 
-    @staticmethod
+    @classmethod
     def configure_tavily_adapter(
+        cls,
         tavily_config: TavilyAdapterConfig,
     ) -> None:
-        TavilyAdapter.__adapter_config = tavily_config
-        TavilyAdapter.__instance = TavilyAdapter()
+        cls._shared_config = tavily_config
 
-    @staticmethod
-    def get_tavily_adapter() -> "TavilyAdapter":
-        if not TavilyAdapter.__instance:
-            TavilyAdapter.__instance = TavilyAdapter()
-        return TavilyAdapter.__instance
+    @classmethod
+    def get_tavily_adapter(cls) -> "TavilyAdapter":
+        return cls(config=cls._shared_config)
 
-    @staticmethod
-    def get_tavily_config() -> Optional[TavilyAdapterConfig]:
-        return TavilyAdapter.__adapter_config
+    @classmethod
+    def get_tavily_config(cls) -> Optional[TavilyAdapterConfig]:
+        return cls._shared_config

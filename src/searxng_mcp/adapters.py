@@ -226,6 +226,12 @@ class HttpSearchAdapter(SearchPort):
             "automated API access is allowed, or run with --embedded."
         )
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.close()
+
     async def close(self):
         if self._session and not self._session.closed:
             await self._session.close()
