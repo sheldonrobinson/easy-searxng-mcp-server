@@ -1136,7 +1136,7 @@ class TavilyAdapter:
                     await rag.add_results(accepted_results)
                     reranked = await rag.rerank(query, top_k=rerank_top_k)
 
-                    # Map reranked LanceDB rows back to TavilyResult
+                    # Map reranked zvec rows back to TavilyResult
                     ordered: List[Dict[str, Any]] = []
                     for row in reranked:
                         url = row.get("url", "")
@@ -1211,7 +1211,7 @@ class TavilyAdapter:
             if original_score and original_score > 0:
                 base_score = float(original_score)
             elif distance is not None and distance >= 0:
-                # Convert LanceDB _distance to similarity: similarity = 1 - distance
+                # Convert zvec _distance to similarity: similarity = 1 - distance
                 base_score = max(0.0, min(1.0, 1.0 - float(distance)))
             
             # Keyword relevance boost: count query word matches in title/content
