@@ -30,10 +30,11 @@ except ImportError:
     xberg_extract = None
     ExtractionConfig = None
 
-try:
-    from nemo.collections.asr.models import ASRModel
-except ImportError:
-    ASRModel = None
+# NeMo Speech ASR is imported lazily (inside _NemoSpeechASR._get_model) so
+# that importing this module never pulls in the heavy nemo/torch stack.
+# This prevents startup crashes when nemo-toolkit is installed (via the
+# all-formats / audio-transcription extras) but torch is incompatible.
+ASRModel = None
 
 try:
     from youtube_transcript_api import YouTubeTranscriptApi
@@ -184,6 +185,19 @@ class _NemoSpeechASR:
 
     def _get_model(self):
         if self._model is None:
+            # Import NeMo lazily to avoid pulling in torch at module load
+            # time. This prevents startup crashes when nemo-toolkit is
+            # installed (via the all-formats / audio-transcription extras)
+            # but torch is incompatible (e.g. torch.jit.script missing).
+            global ASRModel
+            if ASRModel is None:
+                try:
+                    from nemo.collections.asr.models import ASRModel as _ASRModel
+                except Exception:  # pylint: disable=broad-except
+                    # torch incompatibility, missing deps, etc.
+                    pass
+                else:
+                    ASRModel = _ASRModel
             if ASRModel is None:
                 raise ImportError(
                     "nemo-toolkit is not installed. Install the "
