@@ -36,6 +36,46 @@ except ImportError:
 # all-formats / audio-transcription extras) but torch is incompatible.
 ASRModel = None
 
+
+def _patch_torch_jit_shims() -> None:
+    """Install passthrough shims for torch.jit decorators removed in torch >= 2.16.
+
+    NeMo applies ``@torch.jit.script`` at module import time. Torch 2.16
+    (CPU wheels) removed ``torch.jit.script``, so importing NeMo fails with
+    ``AttributeError: module 'torch.jit' has no attribute 'script'``. The
+    decorators only matter for TorchScript export; replacing them with
+    identity passthrough keeps NeMo functional in eager-mode inference.
+    """
+    import torch.jit
+
+    def _passthrough(obj=None, *args, **kwargs):
+        if obj is None:
+            def _decorator(fn):
+                return fn
+
+            return _decorator
+
+        return obj
+
+    for name in ("script", "ignore", "unused", "export"):
+        if not hasattr(torch.jit, name):
+            setattr(torch.jit, name, _passthrough)
+
+
+def _nemo_available() -> bool:
+    """Cheap NeMo availability check without executing module code.
+
+    ``importlib.util.find_spec('nemo')`` only imports ``nemo/__init__``
+    (light), not the heavy ASR stack, so it is safe to use for gating
+    fallback paths.
+    """
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("nemo") is not None
+    except (ImportError, ValueError):
+        return False
+
 try:
     from youtube_transcript_api import YouTubeTranscriptApi
 except ImportError:
@@ -191,25 +231,36 @@ class _NemoSpeechASR:
             # but torch is incompatible (e.g. torch.jit.script missing).
             global ASRModel
             if ASRModel is None:
+                # Patch torch.jit BEFORE importing NeMo: torch >= 2.16
+                # removed torch.jit.script, which NeMo decorates with at
+                # module import time.
+                _patch_torch_jit_shims()
                 try:
                     from nemo.collections.asr.models import ASRModel as _ASRModel
-                except Exception:  # pylint: disable=broad-except
-                    # torch incompatibility, missing deps, etc.
-                    pass
+                except Exception as exc:  # pylint: disable=broad-except
+                    # nemo-toolkit missing, torch incompatibility, etc.
+                    raise ImportError(
+                        "NeMo Speech ASR is unavailable: failed to import "
+                        "nemo.collections.asr ({exc}). Install the "
+                        "audio-transcription extra (all-formats)."
+                    ) from exc
                 else:
                     ASRModel = _ASRModel
-            if ASRModel is None:
-                raise ImportError(
-                    "nemo-toolkit is not installed. Install the "
-                    "audio-transcription extra for NeMo Speech ASR."
-                )
-            # Try bundled model first, fallback to Hugging Face hub
+            # Try bundled model first, fallback to Hugging Face hub.
+            # The bundled dir uses the HF cache layout
+            # (models--nvidia--parakeet-ctc-0.6b-en) and may contain a
+            # .nemo artifact under snapshots/; restore_from handles a
+            # local file while from_pretrained expects a repo id.
+            model_path = self._model_name
             if os.path.isdir(self._model_dir):
-                model_path = self._model_dir
-            else:
-                model_path = self._model_name
+                nemo_files = sorted(str(p) for p in Path(self._model_dir).rglob("*.nemo"))
+                if nemo_files:
+                    model_path = nemo_files[0]
 
-            self._model = ASRModel.from_pretrained(model_name=model_path)
+            if os.path.isfile(model_path):
+                self._model = ASRModel.restore_from(restore_path=model_path)
+            else:
+                self._model = ASRModel.from_pretrained(model_name=model_path)
         return self._model
 
     def accepts(self, file_stream, stream_info, **kwargs):
@@ -226,104 +277,253 @@ class _NemoSpeechASR:
         return False
 
     def _extract_audio_from_video(self, file_stream, **kwargs):
-        """Extract audio from a video file using MoviePy and return a WAV stream.
+        """Extract a 16kHz mono WAV track from a video file.
 
-            video = mp.VideoFileClip("video.mp4")
-            audio = video.audio
-            audio.write_audiofile("audio.wav")
+        Primary path uses the ffmpeg binary bundled with imageio-ffmpeg
+        (already a dependency of moviepy) with ``-ac 1`` so NeMo always
+        receives the ``(batch, time)`` mono input it expects; MoviePy's
+        writer can emit stereo, which NeMo rejects with an input shape
+        mismatch. Falls back to MoviePy extraction plus a stdlib
+        downmix when the ffmpeg binary is unavailable.
         """
         import tempfile
 
-        try:
-            import moviepy.editor as mp
-        except ImportError as exc:
-            raise ImportError(
-                "moviepy is not installed. Install it with "
-                "pip install moviepy for video transcription support."
-            ) from exc
-
-        file_stream.seek(0)
         video_path = kwargs.get("video_path")
-        if video_path:
-            # File path available — use directly
-            video = mp.VideoFileClip(video_path)
-        else:
-            # Write stream to a temp file first
-            video_fd, video_path = tempfile.mkstemp(suffix=".mp4")
+        tmp_video = None
+        if not video_path:
+            file_stream.seek(0)
+            video_fd, tmp_video = tempfile.mkstemp(suffix=".mp4")
             with os.fdopen(video_fd, "wb") as f:
                 f.write(file_stream.read())
-            video = mp.VideoFileClip(video_path)
+            video_path = tmp_video
 
+        audio_fd, audio_path = tempfile.mkstemp(suffix=".wav")
+        os.close(audio_fd)
+        try:
+            if self._convert_to_wav(video_path, audio_path):
+                return audio_path
+            return self._extract_audio_with_moviepy(video_path, audio_path)
+        finally:
+            if tmp_video and os.path.exists(tmp_video):
+                os.unlink(tmp_video)
+
+    def _extract_audio_with_moviepy(self, video_path: str, audio_path: str) -> str:
+        """MoviePy fallback extraction; downmixes to mono for NeMo."""
+        # moviepy 2.x removed the moviepy.editor module; 1.x used it.
+        try:
+            from moviepy import VideoFileClip  # moviepy >= 2.0
+        except ImportError:
+            try:
+                from moviepy.editor import VideoFileClip  # moviepy 1.x
+            except ImportError as exc:
+                raise ImportError(
+                    "moviepy is not installed. Install it with "
+                    "pip install moviepy for video transcription support."
+                ) from exc
+
+        video = VideoFileClip(video_path)
         try:
             if video.audio is None:
                 raise ValueError("Video file has no audio track")
 
-            audio_fd, audio_path = tempfile.mkstemp(suffix=".wav")
-            os.close(audio_fd)
+            # moviepy 2.x removed the verbose kwarg; logger=None silences
+            # progress output on both 1.x and 2.x.
             video.audio.write_audiofile(
                 audio_path,
                 codec="pcm_s16le",
                 fps=16000,  # NeMo ASR works well with 16kHz audio
-                verbose=False,
                 logger=None,
             )
-            return audio_path
         finally:
             video.close()
-            if not kwargs.get("video_path") and os.path.exists(video_path):
-                os.unlink(video_path)
+
+        return self._downmix_wav_to_mono(audio_path)
+
+    @staticmethod
+    def _downmix_wav_to_mono(audio_path: str) -> str:
+        """Downmix a multi-channel PCM WAV to mono in place (stdlib only).
+
+        NeMo's CTC models require ``(batch, time)`` mono input; a stereo
+        WAV raises an input shape mismatch. Mono WAVs pass through.
+        """
+        import array
+        import wave
+
+        with wave.open(audio_path, "rb") as wf:
+            nchannels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+
+        if nchannels <= 1 or sampwidth != 2:
+            return audio_path
+
+        samples = array.array("h", raw)
+        mono = array.array(
+            "h",
+            (
+                sum(samples[idx : idx + nchannels]) // nchannels
+                for idx in range(0, len(samples), nchannels)
+            ),
+        )
+        with wave.open(audio_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(framerate)
+            wf.writeframes(mono.tobytes())
+        return audio_path
+
+    @staticmethod
+    def _transcript_text(transcripts) -> str:
+        """Join NeMo transcripts regardless of their return type.
+
+        With ``return_hypotheses=False`` NeMo returns plain strings; with
+        ``True`` it returns Hypothesis objects exposing ``.text``. Handle
+        both so the transcript never crashes on attribute access.
+        """
+        parts = []
+        for entry in transcripts or []:
+            if isinstance(entry, str):
+                text = entry
+            else:
+                text = getattr(entry, "text", "") or ""
+            if text.strip():
+                parts.append(text.strip())
+        return " ".join(parts)
+
+    @staticmethod
+    def _call_model_transcribe(model, audio_input, language=None):
+        """Call ``model.transcribe`` with only kwargs the signature accepts.
+
+        CTC models (e.g. parakeet-ctc-0.6b-en) do not accept a ``language``
+        kwarg; passing one raises TypeError on every call. Introspect the
+        signature and pass only supported options.
+        """
+        import inspect
+
+        try:
+            params = inspect.signature(model.transcribe).parameters
+        except (TypeError, ValueError):
+            params = {}
+        call_kwargs = {"batch_size": 1, "return_hypotheses": False}
+        if "verbose" in params:
+            call_kwargs["verbose"] = False
+        if language and "language" in params:
+            call_kwargs["language"] = language
+        return model.transcribe(audio_input, **call_kwargs)
+
+    @staticmethod
+    def _convert_to_wav(src: str, dst: str) -> bool:
+        """Convert an audio/video file to 16kHz mono WAV via ffmpeg.
+
+        NeMo loads audio through soundfile, which cannot read containers
+        like m4a/aac. yt-dlp downloads often use them, so convert with
+        the ffmpeg binary bundled by imageio-ffmpeg when available.
+        """
+        import subprocess
+
+        try:
+            import imageio_ffmpeg
+
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return False
+        try:
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-i",
+                    src,
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-c:a",
+                    "pcm_s16le",
+                    dst,
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=900,
+            )
+        except Exception:
+            return False
+        return os.path.exists(dst) and os.path.getsize(dst) > 0
+
+    def _transcribe_file(self, path: str, prefix: str = "Audio", language=None) -> str:
+        """Transcribe an audio file on disk and format the transcript."""
+        if path.lower().endswith(".wav"):
+            # NeMo requires mono input; downmix stereo WAVs in place.
+            # Best effort only: unreadable files surface NeMo's own error.
+            try:
+                self._downmix_wav_to_mono(path)
+            except Exception:  # pylint: disable=broad-except
+                pass
+        model = self._get_model()
+        transcripts = self._call_model_transcribe(model, [path], language=language)
+        text = self._transcript_text(transcripts)
+        return f"### {prefix} Transcript:\n{text}" if text else "[No speech detected]"
 
     def transcribe(self, file_stream, **kwargs):
         """Transcribe audio/video bytes/stream to text using NeMo Speech ASR.
 
         Video files (MP4, AVI, MOV, MKV, WebM) have their audio track
-        extracted with MoviePy before transcription.
+        extracted with MoviePy before transcription. Audio bytes are
+        written to a temporary file first because NeMo's ``transcribe``
+        accepts file paths or arrays, not file-like objects. Non-WAV
+        containers (m4a, webm audio, ...) are converted to 16kHz WAV via
+        ffmpeg when available.
         """
         try:
-            mimetype = kwargs.get("mimetype", "")
-            extension = kwargs.get("extension", "")
+            mimetype = (kwargs.get("mimetype") or "").lower()
+            extension = (kwargs.get("extension") or "").lower()
+            video_path = kwargs.get("video_path")
+            language = kwargs.get("language")
 
             is_video = (
-                mimetype.lower().startswith("video/")
-                or extension.lower() in {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+                video_path is not None
+                or mimetype.startswith("video/")
+                or extension in {".mp4", ".avi", ".mov", ".mkv", ".webm"}
             )
 
             if is_video:
                 audio_path = self._extract_audio_from_video(file_stream, **kwargs)
                 try:
-                    model = self._get_model()
-                    language = kwargs.get("language", None)
-                    transcripts = model.transcribe(
-                        [audio_path],
-                        batch_size=1,
-                        return_hypotheses=False,
-                        language=language,
-                    )
-                    text = " ".join(
-                        t.text for t in transcripts if t and t.text.strip()
-                    )
-                    return (
-                        f"### Video Transcript:\n{text}"
-                        if text
-                        else "[No speech detected]"
+                    return self._transcribe_file(
+                        audio_path, prefix="Video", language=language
                     )
                 finally:
                     if os.path.exists(audio_path):
                         os.unlink(audio_path)
-            else:
+
+            # NeMo needs a real file path: write the stream to a temp file
+            # using the declared extension.
+            suffix = extension or ".wav"
+            if not suffix.startswith("."):
+                suffix = "." + suffix
+            tmp_fd, tmp_path = tempfile.mkstemp(suffix=suffix)
+            try:
                 file_stream.seek(0)
-                model = self._get_model()
-                language = kwargs.get("language", None)
-                transcripts = model.transcribe(
-                    [file_stream],
-                    batch_size=1,
-                    return_hypotheses=False,
-                    language=language,
-                )
-                text = " ".join(
-                    t.text for t in transcripts if t and t.text.strip()
-                )
-                return f"### Audio Transcript:\n{text}" if text else "[No speech detected]"
+                with os.fdopen(tmp_fd, "wb") as f:
+                    f.write(file_stream.read())
+                transcribe_path = tmp_path
+                if suffix not in (".wav", ".flac", ".ogg"):
+                    # soundfile cannot load these containers; convert when
+                    # an ffmpeg binary is available.
+                    conv_path = tmp_path + ".conv.wav"
+                    if self._convert_to_wav(tmp_path, conv_path):
+                        transcribe_path = conv_path
+                try:
+                    return self._transcribe_file(transcribe_path, prefix="Audio", language=language)
+                finally:
+                    if transcribe_path != tmp_path and os.path.exists(transcribe_path):
+                        os.unlink(transcribe_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
         except Exception as exc:  # pylint: disable=broad-except
             return f"[Audio/Video transcription failed: {exc}]"
 
@@ -406,8 +606,12 @@ class _YouTubeTranscript:
                 # Fall through to yt-dlp + ASR
                 pass
 
-        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR
-        if yt_dlp is not None and ASRModel is not None:
+        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR.
+        # NOTE: the global ASRModel is only populated after the first
+        # lazy import inside _NemoSpeechASR._get_model(), so checking it
+        # here silently disabled the fallback forever. Use the cheap
+        # availability probe instead.
+        if yt_dlp is not None and _nemo_available():
             try:
                 return self._transcribe_via_yt_dlp(url, language)
             except Exception as exc:  # pylint: disable=broad-except
@@ -430,18 +634,40 @@ class _YouTubeTranscript:
             "no_warnings": True,
         }
 
+        # yt-dlp downloads usually arrive as m4a/opus/webm, which
+        # soundfile cannot load. Convert to WAV with the ffmpeg binary
+        # bundled by imageio-ffmpeg when it is available.
+        try:
+            import imageio_ffmpeg
+
+            ydl_opts["ffmpeg_location"] = imageio_ffmpeg.get_ffmpeg_exe()
+            ydl_opts["postprocessors"] = [
+                {"key": "FFmpegExtractAudio", "preferredcodec": "wav"}
+            ]
+        except Exception:
+            pass
+
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
-                audio_path = ydl.prepare_filename(info)
+                expected_path = ydl.prepare_filename(info)
 
+            # FFmpegExtractAudio rewrites the container to .wav; otherwise
+            # the original download (original extension) remains.
+            base, _ = os.path.splitext(expected_path)
+            audio_path = base + ".wav"
+            if not os.path.exists(audio_path):
+                files = sorted(str(p) for p in Path(tmpdir).iterdir() if p.is_file())
+                audio_path = files[0] if files else expected_path
+
+            extension = os.path.splitext(audio_path)[1] or ".wav"
             asr = _NemoSpeechASR()
             with open(audio_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
                 audio_stream,
-                mimetype="audio/wav",
-                extension=".wav",
+                mimetype="audio/wav" if extension == ".wav" else "",
+                extension=extension,
                 language=language,
             )
         finally:
@@ -504,7 +730,7 @@ class _DailymotionTranscript:
         video_title = self._fetch_title(video_id)
 
         # Fallback: download audio/video with dailymotionx and transcribe with NeMo ASR
-        if dailymotionx is not None and ASRModel is not None:
+        if dailymotionx is not None and _nemo_available():
             try:
                 text = self._transcribe_via_dailymotionx(url, language)
                 if video_title:
@@ -551,13 +777,18 @@ class _DailymotionTranscript:
             result = dailymotionx.download_episode(request)
             video_path = result.output_file
 
+            # The download is usually a video container (mp4); label it
+            # correctly so _NemoSpeechASR.transcribe extracts the audio
+            # track with MoviePy instead of feeding video bytes to NeMo.
+            extension = os.path.splitext(str(video_path))[1] or ".mp4"
+            mimetype = "video/mp4" if extension == ".mp4" else ""
             asr = _NemoSpeechASR()
             with open(video_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
                 audio_stream,
-                mimetype="audio/wav",
-                extension=".wav",
+                mimetype=mimetype,
+                extension=extension,
                 language=language,
             )
         finally:

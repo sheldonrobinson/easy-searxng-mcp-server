@@ -201,6 +201,72 @@ class NemoSpeechASRTests(unittest.TestCase):
         fake_si = type("SI", (), {"mimetype": "text/plain", "extension": ".txt"})()
         self.assertFalse(asr.accepts(None, fake_si))
 
+    def test_patch_torch_jit_shims_installs_missing_attributes(self):
+        """torch >= 2.16 removed torch.jit.script; the shim restores it."""
+        try:
+            import torch.jit  # noqa: F401
+        except ImportError:
+            self.skipTest("torch is not installed in this environment")
+
+        adapter._patch_torch_jit_shims()
+        for name in ('script', 'ignore', 'unused', 'export'):
+            self.assertTrue(hasattr(torch.jit, name))
+
+        # Bare decorator and parameterized decorator forms both work
+        @torch.jit.script
+        def _bare(x):
+            return x
+
+        @torch.jit.script()
+        def _parens(x):
+            return x
+
+        self.assertEqual(_bare('a'), 'a')
+        self.assertEqual(_parens('b'), 'b')
+
+    def test_transcript_text_handles_strings_and_hypotheses(self):
+        """return_hypotheses=False returns strings; True returns objects."""
+        joiner = adapter._NemoSpeechASR._transcript_text
+        self.assertEqual(joiner(['one', 'two']), 'one two')
+        self.assertEqual(
+            joiner([SimpleNamespace(text='hello'), 'world']),
+            'hello world',
+        )
+        self.assertEqual(joiner([None, '', '  ', 'x']), 'x')
+        self.assertEqual(joiner([]), '')
+        self.assertEqual(joiner(None), '')
+
+    def test_call_model_transcribe_drops_unsupported_kwargs(self):
+        """CTC models reject a language kwarg; it must not be passed."""
+        import inspect
+
+        def ctc_transcribe(self, audio, batch_size=4, return_hypotheses=False,
+                           verbose=True):
+            return audio
+
+        model = type('M', (), {'transcribe': ctc_transcribe})()
+        result = adapter._NemoSpeechASR._call_model_transcribe(
+            model, ['a.wav'], language='en'
+        )
+        self.assertEqual(result, ['a.wav'])
+        # verbose is supported by this signature, so it is passed as False
+        sig = inspect.signature(ctc_transcribe)
+        self.assertIn('verbose', sig.parameters)
+
+    def test_call_model_transcribe_passes_language_when_supported(self):
+        seen = {}
+
+        def multi_transcribe(self, audio, batch_size=4,
+                             return_hypotheses=False, language=None):
+            seen.update(language=language)
+            return audio
+
+        model = type('M', (), {'transcribe': multi_transcribe})()
+        adapter._NemoSpeechASR._call_model_transcribe(
+            model, ['a.wav'], language='fr'
+        )
+        self.assertEqual(seen, {'language': 'fr'})
+
     @patch.object(adapter._NemoSpeechASR, "_extract_audio_from_video")
     @patch.object(adapter._NemoSpeechASR, "_get_model")
     def test_transcribe_video_extracts_audio_first(
@@ -238,7 +304,6 @@ class NemoSpeechASRTests(unittest.TestCase):
                 [audio_path],
                 batch_size=1,
                 return_hypotheses=False,
-                language=None,
             )
             self.assertEqual(result, "### Video Transcript:\nHello from video")
         finally:
@@ -264,11 +329,15 @@ class NemoSpeechASRTests(unittest.TestCase):
         )
 
         mock_get_model.assert_called_once()
-        mock_model.transcribe.assert_called_once_with(
-            [audio_stream],
-            batch_size=1,
-            return_hypotheses=False,
-            language=None,
+        # The stream is written to a temp .wav file because NeMo's
+        # transcribe() accepts file paths, not file-like objects.
+        mock_model.transcribe.assert_called_once()
+        call_args = mock_model.transcribe.call_args
+        transcribed_path = call_args.args[0][0]
+        self.assertTrue(str(transcribed_path).endswith('.wav'))
+        self.assertEqual(
+            call_args.kwargs,
+            {'batch_size': 1, 'return_hypotheses': False},
         )
         self.assertEqual(result, "### Audio Transcript:\nHello from audio")
 
@@ -420,7 +489,7 @@ class YouTubeTranscriptTests(unittest.TestCase):
     def test_get_transcript_falls_back_to_yt_dlp(self):
         with patch.object(adapter, "YouTubeTranscriptApi") as mock_api, \
              patch.object(adapter, "yt_dlp", Mock()), \
-             patch.object(adapter, "ASRModel", Mock()), \
+             patch.object(adapter, "_nemo_available", return_value=True), \
              patch.object(adapter._YouTubeTranscript, "_transcribe_via_yt_dlp") as mock_transcribe:
             mock_api.get_transcript.side_effect = Exception("no transcript")
             mock_transcribe.return_value = "### YouTube Transcript:\nFallback audio"
@@ -476,7 +545,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
     def test_get_transcript_falls_back_to_dailymotionx(self):
         with patch.object(adapter, "dailymotionx", Mock()), \
              patch.object(adapter, "yt_dlp", Mock()), \
-             patch.object(adapter, "ASRModel", Mock()), \
+             patch.object(adapter, "_nemo_available", return_value=True), \
              patch.object(adapter._DailymotionTranscript, "_transcribe_via_dailymotionx") as mock_transcribe:
             mock_transcribe.return_value = "### Dailymotion Transcript:\nFallback audio"
             dm = adapter._DailymotionTranscript()
@@ -491,7 +560,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
     def test_get_transcript_prepends_title(self):
         with patch.object(adapter, "dailymotionx", Mock()), \
              patch.object(adapter, "yt_dlp", Mock()), \
-             patch.object(adapter, "ASRModel", Mock()), \
+             patch.object(adapter, "_nemo_available", return_value=True), \
              patch.object(adapter._DailymotionTranscript, "_transcribe_via_dailymotionx") as mock_transcribe, \
              patch.object(adapter._DailymotionTranscript, "_fetch_title") as mock_title:
             mock_title.return_value = "My Video"
