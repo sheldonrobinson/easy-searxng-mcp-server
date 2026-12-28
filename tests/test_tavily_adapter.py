@@ -1,5 +1,6 @@
 """Regression tests for the Tavily adapter and its content extraction."""
 
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -158,6 +159,118 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(content["text"], "Arti...")
+
+
+class NemoSpeechASRTests(unittest.TestCase):
+    """Tests for the _NemoSpeechASR class, including video support."""
+
+    def test_accepts_video_extensions(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type(
+            "SI", (), {"mimetype": "video/mp4", "extension": ".mp4"}
+        )()
+        self.assertTrue(asr.accepts(None, fake_si))
+
+    def test_accepts_avi_extension(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type("SI", (), {"mimetype": "", "extension": ".avi"})()
+        self.assertTrue(asr.accepts(None, fake_si))
+
+    def test_accepts_mov_extension(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type("SI", (), {"mimetype": "", "extension": ".mov"})()
+        self.assertTrue(asr.accepts(None, fake_si))
+
+    def test_accepts_mkv_extension(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type("SI", (), {"mimetype": "", "extension": ".mkv"})()
+        self.assertTrue(asr.accepts(None, fake_si))
+
+    def test_accepts_webm_video_mimetype(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type("SI", (), {"mimetype": "video/webm", "extension": ""})()
+        self.assertTrue(asr.accepts(None, fake_si))
+
+    def test_accepts_quicktime_mimetype(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type("SI", (), {"mimetype": "video/quicktime", "extension": ""})()
+        self.assertTrue(asr.accepts(None, fake_si))
+
+    def test_rejects_text_mimetype(self):
+        asr = adapter._NemoSpeechASR()
+        fake_si = type("SI", (), {"mimetype": "text/plain", "extension": ".txt"})()
+        self.assertFalse(asr.accepts(None, fake_si))
+
+    @patch.object(adapter._NemoSpeechASR, "_extract_audio_from_video")
+    @patch.object(adapter._NemoSpeechASR, "_get_model")
+    def test_transcribe_video_extracts_audio_first(
+        self, mock_get_model, mock_extract_audio
+    ):
+        """Video transcription should call _extract_audio_from_video before transcribing."""
+        import tempfile
+        import os
+
+        asr = adapter._NemoSpeechASR()
+        mock_get_model.return_value = mock_model = Mock()
+        mock_model.transcribe.return_value = [
+            SimpleNamespace(text="Hello from video")
+        ]
+
+        # Create a temp video file-like object
+        video_body = b"fake video bytes"
+        video_stream = io.BytesIO(video_body)
+
+        # Mock _extract_audio_from_video to return a temp audio path
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            audio_path = tmp.name
+        mock_extract_audio.return_value = audio_path
+
+        try:
+            result = asr.transcribe(
+                video_stream,
+                mimetype="video/mp4",
+                extension=".mp4",
+            )
+
+            mock_extract_audio.assert_called_once()
+            mock_get_model.assert_called_once()
+            mock_model.transcribe.assert_called_once_with(
+                [audio_path],
+                batch_size=1,
+                return_hypotheses=False,
+                language=None,
+            )
+            self.assertEqual(result, "### Video Transcript:\nHello from video")
+        finally:
+            if os.path.exists(audio_path):
+                os.unlink(audio_path)
+
+    @patch.object(adapter._NemoSpeechASR, "_get_model")
+    def test_transcribe_audio_still_works(self, mock_get_model):
+        """Plain audio transcription should not call video extraction."""
+        asr = adapter._NemoSpeechASR()
+        mock_get_model.return_value = mock_model = Mock()
+        mock_model.transcribe.return_value = [
+            SimpleNamespace(text="Hello from audio")
+        ]
+
+        audio_body = b"fake audio bytes"
+        audio_stream = io.BytesIO(audio_body)
+
+        result = asr.transcribe(
+            audio_stream,
+            mimetype="audio/wav",
+            extension=".wav",
+        )
+
+        mock_get_model.assert_called_once()
+        mock_model.transcribe.assert_called_once_with(
+            [audio_stream],
+            batch_size=1,
+            return_hypotheses=False,
+            language=None,
+        )
+        self.assertEqual(result, "### Audio Transcript:\nHello from audio")
 
 
 if __name__ == "__main__":

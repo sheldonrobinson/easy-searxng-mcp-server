@@ -68,9 +68,11 @@ xberg = [
 all-formats = [
     "xberg",
     "nemo-toolkit[asr]",
+    "moviepy",
 ]
 audio-transcription = [
     "nemo-toolkit[asr]",
+    "moviepy",
 ]
 document-intelligence = [
     "xberg",
@@ -85,6 +87,7 @@ all = [
     "transformers>=4.46,<5; python_version >= '3.9'",
     "xberg",
     "nemo-toolkit[asr]",
+    "moviepy",
 ]
 
 [project.urls]

@@ -256,7 +256,7 @@ The following Xberg format extras are available:
 | Extra | Installation | Description |
 | :--- | :--- | :--- |
 | `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
-| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio transcription (wav, mp3, m4a, ogg, webm, mp4) using NVIDIA NeMo Speech ASR |
+| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using NVIDIA NeMo Speech ASR |
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
 | `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + NeMo Speech ASR |
 
@@ -270,7 +270,7 @@ Or via uvx:
 uvx --from 'easy-searxng-mcp-server[all-formats]' easy-searxng-mcp-server
 ```
 
-Audio transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for high-performance automatic speech recognition (ASR). The Parakeet CTC base model is bundled with the package, so no internet download is required. The model can be configured via the `NEMO_ASR_MODEL` environment variable (default: `nvidia/parakeet-ctc-0.6b-en`, falls back to downloaded model if bundled not found).
+Audio/video transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for high-performance automatic speech recognition (ASR). Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). The Parakeet CTC base model is bundled with the package, so no internet download is required. The model can be configured via the `NEMO_ASR_MODEL` environment variable (default: `nvidia/parakeet-ctc-0.6b-en`, falls back to downloaded model if bundled not found).
 
 ## Dependencies
 
@@ -282,7 +282,8 @@ Audio transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Spe
 - `trafilatura` - Main-text extraction from crawled HTML
 - `beautifulsoup4` - Final fallback for HTML extraction
 - `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)
-- `nemo-toolkit[asr]` (optional) - NVIDIA NeMo Speech ASR for audio transcription
+- `nemo-toolkit[asr]` (optional) - NVIDIA NeMo Speech ASR for audio/video transcription
+- `moviepy` (optional) - Video audio track extraction for video transcription
 - `ctranslate2`, `huggingface-hub`, `transformers` (optional) - Local smart embeddings
 - `pydantic` - Data validation
 - `pyyaml`, `platformdirs` - Configuration

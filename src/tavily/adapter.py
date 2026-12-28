@@ -130,7 +130,11 @@ def get_tavily_config(
 
 
 class _NemoSpeechASR:
-    """Audio transcription using NVIDIA NeMo Speech ASR."""
+    """Audio/video transcription using NVIDIA NeMo Speech ASR.
+
+    Video files are processed by extracting the audio track with MoviePy
+    before transcription, following the approach used by mcp-youtube-transcript.
+    """
 
     # Bundled model directory (relative to package)
     BUNDLED_MODEL_DIR = os.path.join(
@@ -141,7 +145,10 @@ class _NemoSpeechASR:
         "models--nvidia--parakeet-ctc-0.6b-en",
     )
 
-    ACCEPTED_FILE_EXTENSIONS = [".wav", ".mp3", ".m4a", ".mp4", ".ogg", ".webm"]
+    ACCEPTED_FILE_EXTENSIONS = [
+        ".wav", ".mp3", ".m4a", ".mp4", ".ogg", ".webm",
+        ".avi", ".mov", ".mkv",
+    ]
     ACCEPTED_MIME_TYPE_PREFIXES = [
         "audio/x-wav",
         "audio/mpeg",
@@ -149,6 +156,10 @@ class _NemoSpeechASR:
         "audio/ogg",
         "audio/webm",
         "video/mp4",
+        "video/x-msvideo",
+        "video/quicktime",
+        "video/x-matroska",
+        "video/webm",
     ]
 
     def __init__(self):
@@ -185,23 +196,107 @@ class _NemoSpeechASR:
 
         return False
 
-    def transcribe(self, file_stream, **kwargs):
-        """Transcribe audio bytes/stream to text using NeMo Speech ASR."""
+    def _extract_audio_from_video(self, file_stream, **kwargs):
+        """Extract audio from a video file using MoviePy and return a WAV stream.
+
+        Follows the pattern from mcp-youtube-transcript and MoviePy:
+            video = mp.VideoFileClip("video.mp4")
+            audio = video.audio
+            audio.write_audiofile("audio.wav")
+        """
+        import tempfile
+
         try:
-            file_stream.seek(0)
-            model = self._get_model()
-            # NeMo ASR transcribe expects a list of file paths or file-like objects
-            language = kwargs.get("language", None)
-            transcripts = model.transcribe(
-                [file_stream],
-                batch_size=1,
-                return_hypotheses=False,
-                language=language,
+            import moviepy.editor as mp
+        except ImportError as exc:
+            raise ImportError(
+                "moviepy is not installed. Install it with "
+                "pip install moviepy for video transcription support."
+            ) from exc
+
+        file_stream.seek(0)
+        video_path = kwargs.get("video_path")
+        if video_path:
+            # File path available — use directly
+            video = mp.VideoFileClip(video_path)
+        else:
+            # Write stream to a temp file first
+            video_path = tempfile.mktemp(suffix=".mp4")
+            with open(video_path, "wb") as f:
+                f.write(file_stream.read())
+            video = mp.VideoFileClip(video_path)
+
+        try:
+            if video.audio is None:
+                raise ValueError("Video file has no audio track")
+
+            audio_path = tempfile.mktemp(suffix=".wav")
+            video.audio.write_audiofile(
+                audio_path,
+                codec="pcm_s16le",
+                fps=16000,  # NeMo ASR works well with 16kHz audio
+                verbose=False,
+                logger=None,
             )
-            text = " ".join(t.text for t in transcripts if t and t.text.strip())
-            return f"### Audio Transcript:\n{text}" if text else "[No speech detected]"
+            return audio_path
+        finally:
+            video.close()
+            if not kwargs.get("video_path") and os.path.exists(video_path):
+                os.unlink(video_path)
+
+    def transcribe(self, file_stream, **kwargs):
+        """Transcribe audio/video bytes/stream to text using NeMo Speech ASR.
+
+        Video files (MP4, AVI, MOV, MKV, WebM) have their audio track
+        extracted with MoviePy before transcription.
+        """
+        try:
+            mimetype = kwargs.get("mimetype", "")
+            extension = kwargs.get("extension", "")
+
+            is_video = (
+                mimetype.lower().startswith("video/")
+                or extension.lower() in {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+            )
+
+            if is_video:
+                audio_path = self._extract_audio_from_video(file_stream, **kwargs)
+                try:
+                    model = self._get_model()
+                    language = kwargs.get("language", None)
+                    transcripts = model.transcribe(
+                        [audio_path],
+                        batch_size=1,
+                        return_hypotheses=False,
+                        language=language,
+                    )
+                    text = " ".join(
+                        t.text for t in transcripts if t and t.text.strip()
+                    )
+                    return (
+                        f"### Video Transcript:\n{text}"
+                        if text
+                        else "[No speech detected]"
+                    )
+                finally:
+                    if os.path.exists(audio_path):
+                        os.unlink(audio_path)
+            else:
+                file_stream.seek(0)
+                model = self._get_model()
+                language = kwargs.get("language", None)
+                transcripts = model.transcribe(
+                    [file_stream],
+                    batch_size=1,
+                    return_hypotheses=False,
+                    language=language,
+                )
+                text = " ".join(
+                    t.text for t in transcripts if t and t.text.strip()
+                )
+                return f"### Audio Transcript:\n{text}" if text else "[No speech detected]"
         except Exception as exc:  # pylint: disable=broad-except
-            return f"[Audio transcription failed: {exc}]"
+            return f"[Audio/Video transcription failed: {exc}]"
 
 
 class _VectorRAG:
@@ -466,12 +561,18 @@ class TavilyAdapter:
             try:
                 asr = _NemoSpeechASR()
                 fake_si = type(
-                    "SI", (), {"mimetype": media_type, "extension": ""}
+                    "SI",
+                    (),
+                    {"mimetype": media_type, "extension": ""},
                 )()
                 if asr.accepts(None, fake_si):
                     loop = asyncio.get_event_loop()
                     return await loop.run_in_executor(
-                        None, asr.transcribe, io.BytesIO(body)
+                        None,
+                        asr.transcribe,
+                        io.BytesIO(body),
+                        mimetype=media_type,
+                        extension="",
                     )
             except Exception:
                 pass
