@@ -69,6 +69,21 @@ def _base_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _redir_of(url: str) -> str:
+    """The redirect target Anubis expects for a challenge issued at `url`.
+
+    Anubis 1.24+ binds the issued auth-cookie JWT to this path (the
+    ``restriction`` claim in the JWT): a cookie minted for ``/`` does not
+    validate on other paths such as ``/search``. The browser JS submits
+    the path+query of the page it is solving for, so mirror that here.
+    """
+    split = urllib.parse.urlsplit(url)
+    redir = split.path or "/"
+    if split.query:
+        redir = f"{redir}?{split.query}"
+    return redir
+
+
 def _cookie_from_jar(jar: http.cookiejar.CookieJar) -> str:
     parts = []
     for cookie in jar:
@@ -250,6 +265,7 @@ def solve_cookie(
     """
     base = _base_url(endpoint)
     jar = http.cookiejar.CookieJar()
+    started = time.monotonic()
 
     # Normal opener follows redirects (for the initial challenge page fetch).
     _opener = urllib.request.build_opener(
@@ -290,6 +306,35 @@ def solve_cookie(
     body = fetch(endpoint, follow_redirects=True)
 
     if "anubis_challenge" not in body.lower():
+        # Anubis occasionally serves a challenge-free variant first:
+        # a JS-only pre-challenge, or a short-lived IP denial after
+        # repeated bot hits. Retry once before failing.
+        time.sleep(1.5)
+        body = fetch(endpoint, follow_redirects=True)
+
+    if "anubis_challenge" not in body.lower():
+        low = body.lower()
+        if "within.website" in low or "making sure you" in low:
+            denied = any(
+                marker in low
+                for marker in (
+                    "access denied",
+                    "you are blocked",
+                    "blocked by",
+                    "denied",
+                )
+            )
+            detail = (
+                "Anubis denied this client (blocked or rate-limited); "
+                "try again later"
+                if denied
+                else "the page was served by Anubis but contained no "
+                "challenge"
+            )
+            raise AnubisError(
+                f"No Anubis challenge found on page: {detail}",
+                stage="challenge detection",
+            )
         raise AnubisError(
             "No Anubis challenge found on page",
             stage="challenge detection",
@@ -351,7 +396,7 @@ def solve_cookie(
                 {
                     "id": challenge_id,
                     "result": result,
-                    "redir": "/",
+                    "redir": _redir_of(endpoint),
                 }
             )
         )
@@ -389,8 +434,8 @@ def solve_cookie(
     params = {
         "response": hash_hex,
         "nonce": str(nonce),
-        "redir": "/",
-        "elapsedTime": "10",
+        "redir": _redir_of(endpoint),
+        "elapsedTime": str(max(int((time.monotonic() - started) * 1000), 1000)),
     }
     if challenge_id:
         params["id"] = challenge_id

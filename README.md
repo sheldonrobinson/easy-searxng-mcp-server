@@ -275,7 +275,8 @@ pip install 'easy-searxng-mcp-server[all-formats]'
 
 Or via uvx:
 ```bash
-uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server```
+uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server
+```
 
 Audio/video transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for high-performance automatic speech recognition (ASR). Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model is resolved in order: (1) a locally bundled/cached directory via `NEMO_ASR_MODEL_DIR`, (2) the `NEMO_ASR_MODEL` Hugging Face repo id (default: `nvidia/parakeet-ctc-0.6b-en`, ~2.4GB), which is downloaded into the Hugging Face cache on first use, so the first transcription requires network access. NeMo works on newer PyTorch releases (torch >= 2.16 removed `torch.jit.script`); the server installs no-op shims for the removed decorators automatically, so transcription keeps working in eager mode. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix) because NeMo requires mono input.
 

@@ -29,6 +29,69 @@ class SearchResultCollection:
         self.results = results
 
 
+# Anubis anti-bot challenge page markers. "anubis_challenge" is the
+# inline script id used by most deployments; within.website / xess are
+# Anubis asset prefixes that also appear on newer versions which serve
+# the challenge through JavaScript instead of an inline JSON script.
+_ANUBIS_MARKERS = (
+    "anubis_challenge",
+    "anubis-challenge",
+    "anubischallenge",
+    "within.website",
+    "making sure you",
+    "xess.min.css",
+    "make-challenge",
+    "pass-challenge",
+)
+
+# "Quick check" interstitial served by some instances (e.g.
+# search.jeremyh.xyz): a Google CAPTCHA relay where a human solves the
+# challenge inside a remote-browser noVNC session (iframe pointing at
+# /__google/vnc_lite.html). It cannot be solved programmatically.
+_QUICK_CHECK_MARKERS = (
+    "/__google/vnc_lite.html",
+    "/__google/state",
+    "/__google/pass?t=",
+    "google needs a quick check",
+    "<title>quick check</title>",
+)
+
+# Browser-like default headers. SearXNG instances with the built-in
+# limiter enabled reject requests that lack typical browser headers:
+# missing User-Agent / Accept-Language yield HTTP 429, and missing
+# Sec-Fetch-* navigation headers make newer limiter builds silently
+# redirect /search to the instance homepage instead of answering.
+_DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) "
+        "Gecko/20100101 Firefox/140.0"
+    ),
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    ),
+    "Accept-Language": "en-US,en;q=0.5",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+}
+
+
+def _detect_challenge(body: str) -> str:
+    """Return the kind of anti-bot challenge found in a response body.
+
+    Returns "anubis", "quick-check", or "" when no known challenge is
+    present.
+    """
+    low = body.lower()
+    if any(marker in low for marker in _ANUBIS_MARKERS):
+        return "anubis"
+    if any(marker in low for marker in _QUICK_CHECK_MARKERS):
+        return "quick-check"
+    return ""
+
+
 class HttpSearchAdapter(SearchPort):
     """HTTP-based search adapter that delegates to a SearXNG instance."""
 
@@ -41,7 +104,13 @@ class HttpSearchAdapter(SearchPort):
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=self.timeout)
+                timeout=aiohttp.ClientTimeout(total=self.timeout),
+                headers={
+                    **_DEFAULT_HEADERS,
+                    # Referer of a search typed into the instance's own
+                    # search box on the homepage.
+                    "Referer": f"{self.instance_url}/",
+                },
             )
         return self._session
 
@@ -79,16 +148,15 @@ class HttpSearchAdapter(SearchPort):
             return resp.status, content_type, await resp.text()
 
     @staticmethod
-    def _base_url(url: str) -> str:
-        """Return the site origin (scheme://host) for an Anubis endpoint."""
-        parsed = urlparse(url)
-        return f"{parsed.scheme}://{parsed.netloc}"
-
-    @staticmethod
     async def _fetch_with_cookie(
         session: aiohttp.ClientSession, url: str, cookie: str
     ) -> Tuple[int, str, str]:
-        async with session.get(url, headers={"Cookie": cookie}) as resp:
+        # Replay with the same User-Agent the challenge was solved with:
+        # the Anubis auth cookie is minted for the solving session, so
+        # matching UAs avoids any UA-consistency checks on replay.
+        async with session.get(
+            url, headers={"Cookie": cookie, "User-Agent": anubis._UA}
+        ) as resp:
             content_type = resp.headers.get(
                 "Content-Type", "unknown content type"
             )
@@ -110,7 +178,13 @@ class HttpSearchAdapter(SearchPort):
         cookie = await loop.run_in_executor(
             None,
             anubis.primary_solve_cookie,
-            self._base_url(url),
+            # Solve against the URL that actually returned the
+            # challenge. The site origin often serves no challenge at
+            # all (e.g. baresearch.org's root is a plain SearXNG
+            # homepage), which made every solve fail at challenge
+            # detection. Anubis also binds the auth cookie to the
+            # redir path, so the exact failing URL must be solved.
+            url,
         )
         return cookie
 
@@ -165,6 +239,30 @@ class HttpSearchAdapter(SearchPort):
             "access."
         )
 
+    @staticmethod
+    def _json_request_needs_html_fallback(
+        status: int, content_type: str, body: str
+    ) -> bool:
+        """Whether a JSON-format response should be retried as HTML."""
+        if status == 429:
+            # Some limiter builds 429 the JSON API while HTML searches
+            # keep working.
+            return True
+        if status == 403 and "403 forbidden" in body.lower():
+            # JSON is not enabled in this instance's search.formats.
+            return True
+        if status == 200:
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if (
+                media_type == "text/html"
+                and 'id="results"' not in body
+                and _detect_challenge(body) == ""
+            ):
+                # Newer limiter builds silently redirect /search to the
+                # instance homepage instead of answering.
+                return True
+        return False
+
     async def search(self, query: SearchQuery, parameters: SearchParameters):
         """Perform a search via HTTP to a SearXNG instance."""
         url = self._search_url(query, parameters, json_output=True)
@@ -172,22 +270,13 @@ class HttpSearchAdapter(SearchPort):
         try:
             session = await self._get_session()
             status, content_type, body = await self._fetch(session, url)
-
-            # SearXNG returns a plain 403 when JSON is not enabled. In that
-            # case, retry once as the equivalent browser-style HTML search.
-            if status == 403 and "403 forbidden" in body.lower():
-                html_url = self._search_url(
-                    query, parameters, json_output=False
-                )
-                status, content_type, body = await self._fetch(
-                    session, html_url
-                )
         except aiohttp.ClientError as exc:
             raise SearchError(f"Search request failed: {exc}") from exc
 
         # Anubis challenge: solve it and retry the request with the cookie.
         anubis_exc: Optional[AnubisError] = None
-        if "anubis_challenge" in body.lower():
+        cookie: Optional[str] = None
+        if _detect_challenge(body) == "anubis":
             if not self._enable_bypass:
                 raise self._anubis_error(
                     AnubisError(
@@ -208,8 +297,53 @@ class HttpSearchAdapter(SearchPort):
                     )
                 except aiohttp.ClientError as exc:
                     raise SearchError(f"Search request failed: {exc}") from exc
-            if "anubis_challenge" in body.lower():
+            if _detect_challenge(body) == "anubis":
                 raise self._anubis_error(anubis_exc)
+
+        # Most public instances do not serve the JSON API. Depending on
+        # the SearXNG build, a JSON request is answered with a plain 403,
+        # rate limited with 429 even though HTML searches keep working,
+        # or silently redirected to the instance homepage (a 200 HTML
+        # page without results markup). Retry each of those once as the
+        # equivalent browser-style HTML search.
+        if self._json_request_needs_html_fallback(status, content_type, body):
+            html_url = self._search_url(
+                query, parameters, json_output=False
+            )
+            try:
+                if cookie:
+                    status, content_type, body = (
+                        await self._fetch_with_cookie(
+                            session, html_url, cookie
+                        )
+                    )
+                else:
+                    status, content_type, body = await self._fetch(
+                        session, html_url
+                    )
+            except aiohttp.ClientError as exc:
+                raise SearchError(f"Search request failed: {exc}") from exc
+
+        if _detect_challenge(body) == "quick-check":
+            raise SearchError(
+                f"SearXNG instance {self.instance_url} is protected by "
+                "an interactive human challenge ('Quick check' Google "
+                "CAPTCHA relay with a remote-browser noVNC session). It "
+                "cannot be solved automatically, even with "
+                "--enable-bypass. Use --embedded, or choose another "
+                "instance from https://searx.space/ that permits "
+                "automated access."
+            )
+        if _detect_challenge(body) == "anubis":
+            if not self._enable_bypass:
+                raise self._anubis_error(
+                    AnubisError(
+                        "Bypass is disabled. Pass --enable-bypass to attempt "
+                        "automatic Anubis challenge solving.",
+                        stage="bypass disabled",
+                    )
+                )
+            raise self._anubis_error(anubis_exc)
         if status == 429:
             raise SearchError(
                 f"SearXNG instance {self.instance_url} rate limited the "
