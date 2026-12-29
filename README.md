@@ -93,7 +93,7 @@ cd <path-to-source>
 | `--transport` | MCP transport: `stdio` (default) or `streamable-http`. |
 | `--embedded` | Start the SearXNG web app in-process on localhost, then connect via HttpSearchAdapter. No separate server required. |
 | `--http` | Connect to a remote SearXNG instance via HTTP (requires `--searxng-url` or `SEARXNG_URL` env var; defaults to `https://searx.party/`). |
-| `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`; default: `https://searx.party/`). |
+| `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`; default: `https://searx.party/`), or `auto` to select an instance automatically (see below). |
 | `--host` | Host to bind for streamable-http transport (default: 127.0.0.1). |
 | `--port` | Port to bind for streamable-http transport (default: 8000). |
 | `--sxng-port` | Port for embedded SearXNG server (default: 11888). |
@@ -137,6 +137,44 @@ inline nibble-PoW flow as a fallback. If the challenge cannot be solved or the
 retry still returns the challenge, the error message explains the instance blocks
 unattended access. Rate-limited (HTTP 429) requests are never retried. Choose
 an instance that permits automated access or use `--embedded`.
+
+### Automatic instance selection (`--searxng-url auto`)
+
+Pass `--searxng-url auto` (or set `SEARXNG_URL=auto`) to let the server pick a
+SearXNG instance for you:
+
+1. **Local first.** If a SearXNG server answers on the default runner port
+   (`http://127.0.0.1:11888` or `http://localhost:11888`), it is used and the
+   public registry is never consulted.
+2. **Remote selection from https://searx.space/.** The public instance registry
+   (`searx.space/data/instances.json`, cached for one hour) is filtered and
+   ranked, and candidates are probed in rank order until one conforms:
+
+   - **Accessible.** A fast `GET /healthz` pre-check rules out dead hosts, then
+     a real `search?q=...` probe (JSON first, HTML `theme=simple` fallback)
+     must return actual results.
+   - **Conforming to the passed options.** Anubis-protected instances are only
+     eligible when `--enable-bypass` is passed; instances gated by other
+     captchas (quick-check, Portico) are never eligible.
+   - **Same region.** Your region is resolved from system settings first — on
+     Windows the `DeviceRegion` GeoID under
+     `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel` (converted
+     to an ISO-3166 country code with `GetGeoInfoW`), elsewhere your timezone —
+     with a public IP geolocation service only as a fallback. Instance
+     countries come from their registry IPs.
+   - **Best quality, then closest.** Remaining candidates are ranked by the
+     registry quality grade (`http.grade`), then measured TCP-connect latency,
+     then the registry's median search timing and score.
+
+If no instance conforms (for example, every same-region host requires Anubis
+bypass but `--enable-bypass` was not passed), the server exits with a clear
+error and you can pick an instance manually or use `--embedded`.
+
+Example:
+
+```
+easy-searxng-mcp-server --searxng-url auto --enable-bypass
+```
 
 ### VectorRAG (Optional)
 

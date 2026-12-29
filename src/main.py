@@ -41,6 +41,7 @@ from mcp.types import (
 from searxng_mcp import SearchError, SearchParameters, SearchPort, SearchQuery
 from searxng_mcp import HttpSearchAdapter
 from searxng_mcp.adapters import SearchResult, SearchResultCollection
+from searxng_mcp.auto_select import AutoSelectionError, select_instance
 
 from common.config import setup_logger
 from tavily.adapter import (
@@ -534,7 +535,11 @@ def main() -> None:
         type=str,
         default=None,
         help="URL of the remote SearXNG instance "
-        "(e.g., http://127.0.0.1:11888).",
+        "(e.g., http://127.0.0.1:11888), or 'auto' to pick one "
+        "automatically: a local instance on the default runner port "
+        "(11888) first, then the best instance from https://searx.space/ "
+        "matching this machine's region, quality grade, and latency "
+        "(respects --enable-bypass).",
     )
     parser.add_argument(
         "--sxng-port",
@@ -637,12 +642,28 @@ def main() -> None:
     # Determine SearXNG URL
     if args.embedded:
         searxng_url = f"http://{args.sxng_host}:{args.sxng_port}"
-    elif args.searxng_url:
-        searxng_url = args.searxng_url
-    elif os.getenv("SEARXNG_URL"):
-        searxng_url = os.getenv("SEARXNG_URL")
     else:
-        searxng_url = "https://searx.party"
+        requested_url = (
+            args.searxng_url
+            or os.getenv("SEARXNG_URL")
+            or ""
+        )
+        if requested_url.strip().lower() == "auto":
+            logger.info("Auto-selecting a SearXNG instance...")
+            try:
+                searxng_url = select_instance(
+                    enable_bypass=args.enable_bypass,
+                )
+            except AutoSelectionError as exc:
+                raise SystemExit(
+                    f"--searxng-url auto failed: {exc}"
+                ) from exc
+        elif args.searxng_url:
+            searxng_url = args.searxng_url
+        elif os.getenv("SEARXNG_URL"):
+            searxng_url = os.getenv("SEARXNG_URL")
+        else:
+            searxng_url = "https://searx.party"
 
     # Configure Tavily adapter
     TavilyAdapter.configure_tavily_adapter(
