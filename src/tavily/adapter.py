@@ -18,6 +18,8 @@ import numpy as np
 import yaml
 from bs4 import BeautifulSoup
 
+from common.onnx_metadata import ensure_sherpa_embedding_metadata
+
 try:
     import trafilatura
 except ImportError:
@@ -50,16 +52,17 @@ SHERPA_ASR_MODEL_FILES = (
 # Speaker diarization models (opt-in via SHERPA_ASR_DIARIZE=1). The
 # pyannote segmentation model finds speech regions; the speaker
 # embedding model computes a vector per region that FastClustering
-# groups into speakers. Both ship in the sherpa-onnx project's
-# Hugging Face repos (~6MB + ~30MB).
+# groups into speakers (~6MB + ~28MB). The default embedding repo
+# hosts a raw torch.onnx.export of the 3D-Speaker CAMPPlus model
+# (200k speakers, trained on zh+en);
+# ensure_sherpa_embedding_metadata() appends the metadata records
+# sherpa-onnx requires before first use.
 SHERPA_DIAR_SEGMENTATION_REPO = (
     "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0"
 )
 SHERPA_DIAR_SEGMENTATION_FILE = "model.onnx"
-SHERPA_DIAR_EMBEDDING_REPO = "csukuangfj/speaker-embedding-models"
-SHERPA_DIAR_EMBEDDING_FILE = (
-    "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
-)
+SHERPA_DIAR_EMBEDDING_REPO = "welcomyou/campplus-3dspeaker-200k-onnx"
+SHERPA_DIAR_EMBEDDING_FILE = "campplus_cn_en_common_200k.onnx"
 _SHERPA_DIAR_TRUTHY = {"1", "true", "yes", "on"}
 
 
@@ -276,7 +279,7 @@ class _SherpaOnnxASR:
         "..",
         "..",
         "models",
-        "models--csukuangfj--speaker-embedding-models",
+        "models--welcomyou--campplus-3dspeaker-200k-onnx",
     )
 
     ACCEPTED_FILE_EXTENSIONS = [
@@ -494,7 +497,7 @@ class _SherpaOnnxASR:
         return str(matches[0]) if matches else None
 
     def _download_diar_models(self):
-        """Download the segmentation + embedding models (~36MB combined).
+        """Download the segmentation + embedding models (~34MB combined).
 
         Covers installs where the post-install download did not run.
         Raises an actionable error when ``huggingface-hub`` is
@@ -550,6 +553,12 @@ class _SherpaOnnxASR:
                         f"{target_dir}"
                     )
             paths.append(path)
+        # The default embedding repo hosts a raw torch.onnx.export
+        # that sherpa-onnx rejects until the metadata records it
+        # reads are present; ensure_sherpa_embedding_metadata()
+        # appends them in place (idempotent, no-op for models that
+        # already carry metadata).
+        ensure_sherpa_embedding_metadata(paths[-1])
         return tuple(paths)
 
     def _resolve_diar_model_files(self):
@@ -604,6 +613,11 @@ class _SherpaOnnxASR:
             return self._diarizer
 
         seg_model, emb_model = self._resolve_diar_model_files()
+        # Locally provided embedding models (exact-path/dir
+        # overrides or pre-bundled downloads) may still be raw
+        # exports without the metadata sherpa-onnx needs; patch
+        # those in place too (idempotent).
+        ensure_sherpa_embedding_metadata(emb_model)
         config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
             segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
                 pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(

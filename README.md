@@ -326,7 +326,7 @@ Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-on
 #### Speaker diarization
 
 Transcription can additionally label **who spoke when** (speaker
-diarization). It is opt-in because it adds a one-time ~36MB model
+diarization). It is opt-in because it adds a one-time ~34MB model
 download and extra processing per file:
 
 ```bash
@@ -339,10 +339,15 @@ set SHERPA_ASR_NUM_SPEAKERS=2
 
 Diarization combines the [pyannote segmentation 3.0 ONNX export]
 (https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0)
-(speech regions) with the 3D-Speaker CAM++ (campplus voxceleb) embedding model from the
-[sherpa-onnx speaker embedding collection]
-(https://huggingface.co/csukuangfj/speaker-embedding-models) (per-region
-speaker vectors, clustered with sherpa-onnx FastClustering). Both are
+(speech regions) with the 3D-Speaker CAM++ speaker embedding model (200k
+speakers, trained on Chinese + English speech) from the
+[welcomyou/campplus-3dspeaker-200k-onnx repo]
+(https://huggingface.co/welcomyou/campplus-3dspeaker-200k-onnx) (per-region
+speaker vectors, clustered with sherpa-onnx FastClustering). The default
+embedding model is a raw ONNX export, so before first use the server
+appends the metadata records sherpa-onnx requires to identify it (an
+idempotent, append-only in-place edit; models that already carry
+metadata are left untouched). Both are
 resolved in order: (1) exact file paths via `SHERPA_ASR_DIAR_SEGMENTATION_MODEL`
 and `SHERPA_ASR_DIAR_EMBEDDING_MODEL`, (2) directory overrides via
 `SHERPA_ASR_DIAR_SEGMENTATION_DIR` / `SHERPA_ASR_DIAR_EMBEDDING_DIR`,
@@ -389,8 +394,8 @@ repos are downloaded on first use into their own
 | Segmentation repo file | `--diar-segmentation-file` | `SHERPA_ASR_DIAR_SEGMENTATION_FILE` | `model.onnx` |
 | Embedding model file | `--diar-embedding-model` | `SHERPA_ASR_DIAR_EMBEDDING_MODEL` | downloaded from the repo |
 | Embedding model dir | `--diar-embedding-dir` | `SHERPA_ASR_DIAR_EMBEDDING_DIR` | bundled cache dir |
-| Embedding model repo | `--diar-embedding-repo` | `SHERPA_ASR_DIAR_EMBEDDING_REPO` | `csukuangfj/speaker-embedding-models` |
-| Embedding repo file | `--diar-embedding-file` | `SHERPA_ASR_DIAR_EMBEDDING_FILE` | `3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx` |
+| Embedding model repo | `--diar-embedding-repo` | `SHERPA_ASR_DIAR_EMBEDDING_REPO` | `welcomyou/campplus-3dspeaker-200k-onnx` |
+| Embedding repo file | `--diar-embedding-file` | `SHERPA_ASR_DIAR_EMBEDDING_FILE` | `campplus_cn_en_common_200k.onnx` |
 
 For example, to run transcription with a different Parakeet export and
 diarize with a NeMo TitaNet embedding:

@@ -9,9 +9,11 @@ is enabled. It downloads:
   for audio transcription, and
 - the speaker diarization models
   (csukuangfj/sherpa-onnx-pyannote-segmentation-3-0 + the
-  3D-Speaker CAM++ embedding from csukuangfj/speaker-embedding-models,
-  ~36MB combined) used when transcription is launched with
-  SHERPA_ASR_DIARIZE=1.
+  3D-Speaker CAM++ embedding from welcomyou/campplus-3dspeaker-200k-onnx,
+  ~34MB combined) used when transcription is launched with
+  SHERPA_ASR_DIARIZE=1. The embedding model is a raw ONNX export;
+  the metadata records sherpa-onnx requires are appended after
+  the download.
 
 Both come from Hugging Face into the models/ directory so that audio
 transcription works offline. The previous NeMo backend downloaded a
@@ -20,6 +22,12 @@ transcription works offline. The previous NeMo backend downloaded a
 
 import sys
 from pathlib import Path
+
+try:
+    from common.onnx_metadata import ensure_sherpa_embedding_metadata
+except ImportError:  # run as a plain script (setup.py post-install)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from common.onnx_metadata import ensure_sherpa_embedding_metadata
 
 MODEL_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
 MODEL_FILES = (
@@ -30,16 +38,19 @@ MODEL_FILES = (
     "tokens.txt",
 )
 
+# (repo_id, filename, cache dir name, needs sherpa-onnx metadata patch)
 DIAR_MODELS = (
     (
         "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
         "model.onnx",
         "models--csukuangfj--sherpa-onnx-pyannote-segmentation-3-0",
+        False,
     ),
     (
-        "csukuangfj/speaker-embedding-models",
-        "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
-        "models--csukuangfj--speaker-embedding-models",
+        "welcomyou/campplus-3dspeaker-200k-onnx",
+        "campplus_cn_en_common_200k.onnx",
+        "models--welcomyou--campplus-3dspeaker-200k-onnx",
+        True,
     ),
 )
 
@@ -81,7 +92,7 @@ def ensure_asr_model(project_root, snapshot_download):
 
 
 def ensure_diar_models(project_root, snapshot_download):
-    """Download the speaker diarization models (~36MB) when missing.
+    """Download the speaker diarization models (~34MB) when missing.
 
     They are only required when transcription runs with diarization
     enabled (SHERPA_ASR_DIARIZE=1); failures are non-fatal because the
@@ -90,28 +101,35 @@ def ensure_diar_models(project_root, snapshot_download):
     Returns a process exit code.
     """
     status = 0
-    for repo_id, filename, dir_name in DIAR_MODELS:
+    for repo_id, filename, dir_name, needs_sherpa_metadata in DIAR_MODELS:
         target = project_root / "models" / dir_name
         expected = target / filename
         if expected.exists() and expected.stat().st_size > 0:
             print(f"[post-install] Diarization model already exists at {expected}, skipping.")
-            continue
-        print(f"[post-install] Downloading diarization model ({repo_id}) into {target} ...")
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            snapshot_download(
-                repo_id=repo_id,
-                local_dir=str(target),
-                allow_patterns=[filename],
-            )
-            print(f"[post-install] Diarization model downloaded to {expected}")
-        except Exception as exc:  # pylint: disable=broad-except
-            print(f"[post-install] Failed to download diarization model: {exc}", file=sys.stderr)
-            print(
-                "[post-install] Diarization will attempt to download the model at runtime.",
-                file=sys.stderr,
-            )
-            status = 1
+        else:
+            print(f"[post-install] Downloading diarization model ({repo_id}) into {target} ...")
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                snapshot_download(
+                    repo_id=repo_id,
+                    local_dir=str(target),
+                    allow_patterns=[filename],
+                )
+                print(f"[post-install] Diarization model downloaded to {expected}")
+            except Exception as exc:  # pylint: disable=broad-except
+                print(f"[post-install] Failed to download diarization model: {exc}", file=sys.stderr)
+                print(
+                    "[post-install] Diarization will attempt to download the model at runtime.",
+                    file=sys.stderr,
+                )
+                status = 1
+        if needs_sherpa_metadata:
+            # Raw torch.onnx.export models (the default CAMPPlus
+            # embedding) are rejected by sherpa-onnx until the
+            # metadata records it reads are present. Idempotent;
+            # no-op when the file already carries metadata.
+            if ensure_sherpa_embedding_metadata(str(expected)):
+                print(f"[post-install] Appended sherpa-onnx metadata to {expected}.")
     return status
 
 

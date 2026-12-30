@@ -1025,6 +1025,9 @@ class ModelConfigTests(unittest.TestCase):
                 with patch.dict(
                     sys.modules, {"huggingface_hub": module}
                 ), patch.object(
+                    adapter,
+                    "ensure_sherpa_embedding_metadata",
+                ) as ensure_mock, patch.object(
                     adapter._SherpaOnnxASR,
                     "_find_diar_model_files",
                     side_effect=[None, "seg.onnx"],
@@ -1043,6 +1046,7 @@ class ModelConfigTests(unittest.TestCase):
                 ):
                     result = asr._download_diar_models()
                 self.assertEqual(result, ("seg.onnx", "emb.onnx"))
+                ensure_mock.assert_called_once_with("emb.onnx")
                 self.assertEqual(
                     calls,
                     [
