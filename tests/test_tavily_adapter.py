@@ -793,6 +793,306 @@ class DiarizationTests(unittest.TestCase):
         self.assertIn("### Audio Transcript (diarized):", result)
         self.assertIn("SPEAKER_0:", result)
         self.assertIn("SPEAKER_1:", result)
+
+
+class ModelConfigTests(unittest.TestCase):
+    """CLI/env configuration of ASR + diarization model locations."""
+
+    MODEL_ENV_KEYS = (
+        "SHERPA_ASR_MODEL_REPO",
+        "SHERPA_ASR_MODEL_DIR",
+        "NEMO_ASR_MODEL_DIR",
+        "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
+        "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
+        "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
+        "SHERPA_ASR_DIAR_SEGMENTATION_FILE",
+        "SHERPA_ASR_DIAR_EMBEDDING_MODEL",
+        "SHERPA_ASR_DIAR_EMBEDDING_DIR",
+        "SHERPA_ASR_DIAR_EMBEDDING_REPO",
+        "SHERPA_ASR_DIAR_EMBEDDING_FILE",
+    )
+
+    def _clear_model_env(self):
+        """Return a patch.dict context with all model env vars removed."""
+        import os
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in self.MODEL_ENV_KEYS
+        }
+        return patch.dict(os.environ, env, clear=True)
+
+    def test_asr_repo_accessor_uses_env_override(self):
+        import os
+
+        with self._clear_model_env():
+            self.assertEqual(
+                adapter._asr_model_repo(), adapter.SHERPA_ASR_MODEL_REPO
+            )
+            with patch.dict(
+                os.environ, {"SHERPA_ASR_MODEL_REPO": "owner/custom-asr"}
+            ):
+                self.assertEqual(adapter._asr_model_repo(), "owner/custom-asr")
+
+    def test_asr_dir_resolution_precedence(self):
+        import os
+
+        with self._clear_model_env():
+            asr = adapter._SherpaOnnxASR()
+            self.assertEqual(asr._model_dir, asr.BUNDLED_MODEL_DIR)
+            with patch.dict(os.environ, {"SHERPA_ASR_MODEL_REPO": "owner/custom-asr"}):
+                derived = adapter._SherpaOnnxASR()._model_dir
+                self.assertTrue(
+                    derived.replace("\\", "/").endswith(
+                        "models/models--owner--custom-asr"
+                    )
+                )
+                with patch.dict(
+                    os.environ, {"SHERPA_ASR_MODEL_DIR": "F:/custom/asr"}
+                ):
+                    self.assertEqual(
+                        adapter._SherpaOnnxASR()._model_dir, "F:/custom/asr"
+                    )
+
+    def test_bundled_dir_for_repo_derivation(self):
+        derived = adapter._SherpaOnnxASR._bundled_dir_for_repo(
+            "owner/name"
+        )
+        self.assertTrue(
+            derived.replace("\\", "/").endswith("models/models--owner--name")
+        )
+
+    def test_diar_repo_and_file_accessors(self):
+        import os
+
+        with self._clear_model_env():
+            self.assertEqual(
+                adapter._diar_segmentation_repo(),
+                adapter.SHERPA_DIAR_SEGMENTATION_REPO,
+            )
+            self.assertEqual(
+                adapter._diar_segmentation_file(),
+                adapter.SHERPA_DIAR_SEGMENTATION_FILE,
+            )
+            self.assertEqual(
+                adapter._diar_embedding_repo(),
+                adapter.SHERPA_DIAR_EMBEDDING_REPO,
+            )
+            self.assertEqual(
+                adapter._diar_embedding_file(),
+                adapter.SHERPA_DIAR_EMBEDDING_FILE,
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "SHERPA_ASR_DIAR_SEGMENTATION_REPO": "owner/seg",
+                    "SHERPA_ASR_DIAR_SEGMENTATION_FILE": "custom-seg.onnx",
+                    "SHERPA_ASR_DIAR_EMBEDDING_REPO": "owner/emb",
+                    "SHERPA_ASR_DIAR_EMBEDDING_FILE": "custom-emb.onnx",
+                },
+            ):
+                self.assertEqual(adapter._diar_segmentation_repo(), "owner/seg")
+                self.assertEqual(
+                    adapter._diar_segmentation_file(), "custom-seg.onnx"
+                )
+                self.assertEqual(adapter._diar_embedding_repo(), "owner/emb")
+                self.assertEqual(
+                    adapter._diar_embedding_file(), "custom-emb.onnx"
+                )
+
+    def test_diar_dir_resolution_precedence(self):
+        import os
+
+        with self._clear_model_env():
+            cls = adapter._SherpaOnnxASR
+            asr = cls()
+            self.assertEqual(
+                asr._diar_segmentation_dir, cls.BUNDLED_DIAR_SEGMENTATION_DIR
+            )
+            self.assertEqual(
+                asr._diar_embedding_dir, cls.BUNDLED_DIAR_EMBEDDING_DIR
+            )
+            with patch.dict(
+                os.environ,
+                {"SHERPA_ASR_DIAR_EMBEDDING_REPO": "owner/custom-emb"},
+            ):
+                asr2 = cls()
+                self.assertTrue(
+                    asr2._diar_embedding_dir.replace("\\", "/").endswith(
+                        "models/models--owner--custom-emb"
+                    )
+                )
+                # the other model's dir is unaffected
+                self.assertEqual(
+                    asr2._diar_segmentation_dir,
+                    cls.BUNDLED_DIAR_SEGMENTATION_DIR,
+                )
+                with patch.dict(
+                    os.environ,
+                    {"SHERPA_ASR_DIAR_EMBEDDING_DIR": "F:/custom/emb"},
+                ):
+                    self.assertEqual(
+                        cls()._diar_embedding_dir, "F:/custom/emb"
+                    )
+
+    def test_find_diar_finders_prefer_env_file_name(self):
+        import os
+        import tempfile
+
+        find_seg = adapter._SherpaOnnxASR._find_diar_model_files
+        find_emb = adapter._SherpaOnnxASR._find_diar_embedding_file
+        with self._clear_model_env():
+            with tempfile.TemporaryDirectory() as tmp:
+                seg = Path(tmp) / "custom-seg.onnx"
+                seg.write_bytes(b"x")
+                emb = Path(tmp) / "custom-emb.onnx"
+                emb.write_bytes(b"x")
+                with patch.dict(
+                    os.environ,
+                    {
+                        "SHERPA_ASR_DIAR_SEGMENTATION_FILE": "custom-seg.onnx",
+                        "SHERPA_ASR_DIAR_EMBEDDING_FILE": "custom-emb.onnx",
+                    },
+                ):
+                    self.assertEqual(find_seg(tmp), str(seg))
+                    self.assertEqual(find_emb(tmp), str(emb))
+
+    def test_download_asr_model_uses_env_repo_and_globs(self):
+        import os
+        import tempfile
+        import types
+
+        calls = []
+        module = types.ModuleType("huggingface_hub")
+
+        def fake_snapshot_download(**kwargs):
+            calls.append(kwargs)
+
+        module.snapshot_download = fake_snapshot_download
+        files = {
+            "encoder": "e",
+            "decoder": "d",
+            "joiner": "j",
+            "tokens": "t",
+        }
+        with self._clear_model_env():
+            with tempfile.TemporaryDirectory() as tmp:
+                asr = adapter._SherpaOnnxASR()
+                asr._model_dir = str(Path(tmp) / "asr-model")
+                with patch.dict(
+                    sys.modules, {"huggingface_hub": module}
+                ), patch.object(
+                    adapter._SherpaOnnxASR,
+                    "_find_model_files",
+                    side_effect=[files],
+                ), patch.dict(
+                    os.environ, {"SHERPA_ASR_MODEL_REPO": "owner/custom-asr"},
+                ):
+                    result = asr._download_model_files()
+                self.assertEqual(result, files)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["repo_id"], "owner/custom-asr")
+                self.assertEqual(
+                    calls[0]["allow_patterns"],
+                    [
+                        "encoder*.onnx",
+                        "encoder*.weights",
+                        "decoder*.onnx",
+                        "joiner*.onnx",
+                        "tokens.txt",
+                    ],
+                )
+                self.assertEqual(calls[0]["local_dir"], asr._model_dir)
+
+    def test_download_diar_models_uses_env_repo_and_file(self):
+        import os
+        import tempfile
+        import types
+
+        calls = []
+        module = types.ModuleType("huggingface_hub")
+
+        def fake_snapshot_download(**kwargs):
+            calls.append(kwargs)
+
+        module.snapshot_download = fake_snapshot_download
+        with self._clear_model_env():
+            with tempfile.TemporaryDirectory() as tmp:
+                asr = adapter._SherpaOnnxASR()
+                asr._diar_segmentation_dir = str(Path(tmp) / "seg")
+                asr._diar_embedding_dir = str(Path(tmp) / "emb")
+                with patch.dict(
+                    sys.modules, {"huggingface_hub": module}
+                ), patch.object(
+                    adapter._SherpaOnnxASR,
+                    "_find_diar_model_files",
+                    side_effect=[None, "seg.onnx"],
+                ), patch.object(
+                    adapter._SherpaOnnxASR,
+                    "_find_diar_embedding_file",
+                    side_effect=[None, "emb.onnx"],
+                ), patch.dict(
+                    os.environ,
+                    {
+                        "SHERPA_ASR_DIAR_SEGMENTATION_REPO": "owner/seg",
+                        "SHERPA_ASR_DIAR_SEGMENTATION_FILE": "seg.onnx",
+                        "SHERPA_ASR_DIAR_EMBEDDING_REPO": "owner/emb",
+                        "SHERPA_ASR_DIAR_EMBEDDING_FILE": "emb.onnx",
+                    },
+                ):
+                    result = asr._download_diar_models()
+                self.assertEqual(result, ("seg.onnx", "emb.onnx"))
+                self.assertEqual(
+                    calls,
+                    [
+                        {
+                            "repo_id": "owner/seg",
+                            "local_dir": str(Path(tmp) / "seg"),
+                            "allow_patterns": ["seg.onnx"],
+                        },
+                        {
+                            "repo_id": "owner/emb",
+                            "local_dir": str(Path(tmp) / "emb"),
+                            "allow_patterns": ["emb.onnx"],
+                        },
+                    ],
+                )
+
+    def test_resolve_diar_files_local_override_wins(self):
+        import os
+
+        with self._clear_model_env():
+            asr = adapter._SherpaOnnxASR()
+            with patch.object(
+                adapter._SherpaOnnxASR,
+                "_find_diar_model_files",
+                return_value=None,
+            ), patch.object(
+                adapter._SherpaOnnxASR,
+                "_find_diar_embedding_file",
+                return_value=None,
+            ), patch.object(
+                adapter._SherpaOnnxASR,
+                "_download_diar_models",
+                return_value=("dl-seg.onnx", "dl-emb.onnx"),
+            ):
+                # both missing -> download both
+                self.assertEqual(
+                    asr._resolve_diar_model_files(),
+                    ("dl-seg.onnx", "dl-emb.onnx"),
+                )
+                # a local embedding path skips that download
+                with patch.dict(
+                    os.environ,
+                    {"SHERPA_ASR_DIAR_EMBEDDING_MODEL": "F:/local/emb.onnx"},
+                ):
+                    self.assertEqual(
+                        asr._resolve_diar_model_files(),
+                        ("dl-seg.onnx", "F:/local/emb.onnx"),
+                    )
+
+
 class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
     """Tests that _convert_with_xberg routes YouTube/Dailymotion URLs."""
 

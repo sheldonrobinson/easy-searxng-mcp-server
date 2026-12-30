@@ -63,6 +63,62 @@ SHERPA_DIAR_EMBEDDING_FILE = (
 _SHERPA_DIAR_TRUTHY = {"1", "true", "yes", "on"}
 
 
+def _env_or_default(env_name, default):
+    """Read a model-config env var, falling back to ``default``.
+
+    Command-line options are mapped onto these environment
+    variables by ``main._apply_model_options``, so the adapter
+    only ever reads one source here.
+    """
+    value = (os.getenv(env_name) or "").strip()
+    return value or default
+
+
+def _asr_model_repo():
+    """Speech transcription model repo (SHERPA_ASR_MODEL_REPO)."""
+    return _env_or_default("SHERPA_ASR_MODEL_REPO", SHERPA_ASR_MODEL_REPO)
+
+
+def _diar_segmentation_repo():
+    """Speaker segmentation model repo.
+
+    Configured via ``SHERPA_ASR_DIAR_SEGMENTATION_REPO``.
+    """
+    return _env_or_default(
+        "SHERPA_ASR_DIAR_SEGMENTATION_REPO", SHERPA_DIAR_SEGMENTATION_REPO
+    )
+
+
+def _diar_segmentation_file():
+    """File within the segmentation repo.
+
+    Configured via ``SHERPA_ASR_DIAR_SEGMENTATION_FILE``.
+    """
+    return _env_or_default(
+        "SHERPA_ASR_DIAR_SEGMENTATION_FILE", SHERPA_DIAR_SEGMENTATION_FILE
+    )
+
+
+def _diar_embedding_repo():
+    """Speaker embedding model repo.
+
+    Configured via ``SHERPA_ASR_DIAR_EMBEDDING_REPO``.
+    """
+    return _env_or_default(
+        "SHERPA_ASR_DIAR_EMBEDDING_REPO", SHERPA_DIAR_EMBEDDING_REPO
+    )
+
+
+def _diar_embedding_file():
+    """File within the embedding repo.
+
+    Configured via ``SHERPA_ASR_DIAR_EMBEDDING_FILE``.
+    """
+    return _env_or_default(
+        "SHERPA_ASR_DIAR_EMBEDDING_FILE", SHERPA_DIAR_EMBEDDING_FILE
+    )
+
+
 def _sherpa_available() -> bool:
     """Cheap sherpa-onnx availability check without importing it.
 
@@ -240,23 +296,69 @@ class _SherpaOnnxASR:
         "video/webm",
     ]
 
+    @staticmethod
+    def _bundled_dir_for_repo(repo_id):
+        """Default cache dir (``models/models--<owner>--<name>``).
+
+        Used when a custom model repo is configured via CLI/env so
+        its download lands in its own directory next to the
+        defaults.
+        """
+        safe = (repo_id or "").strip().replace("/", "--")
+        return os.path.join(
+            os.path.dirname(__file__),
+            "..",
+            "..",
+            "models",
+            f"models--{safe}",
+        )
+
+    @staticmethod
+    def _resolve_diar_dir(dir_env, repo_env, repo_id, bundled_dir):
+        """Resolve a diarization model cache directory.
+
+        Precedence: explicit directory override (env/CLI), then the
+        repo-derived cache directory when a custom repo is
+        configured, then the bundled default directory.
+        """
+        configured = os.getenv(dir_env)
+        if configured:
+            return configured
+        if os.getenv(repo_env):
+            return _SherpaOnnxASR._bundled_dir_for_repo(repo_id)
+        return bundled_dir
+
     def __init__(self):
         self._model = None
+        # Model selection: env/CLI-configurable repo; a local
+        # directory override wins over the repo-derived cache dir.
+        self._model_repo = _asr_model_repo()
         configured_dir = (
             os.getenv("SHERPA_ASR_MODEL_DIR")
             or os.getenv("NEMO_ASR_MODEL_DIR")  # legacy alias
         )
-        self._model_dir = configured_dir or self.BUNDLED_MODEL_DIR
+        if configured_dir:
+            self._model_dir = configured_dir
+        elif os.getenv("SHERPA_ASR_MODEL_REPO"):
+            self._model_dir = self._bundled_dir_for_repo(self._model_repo)
+        else:
+            self._model_dir = self.BUNDLED_MODEL_DIR
 
         # Speaker diarization (opt-in): lazy pipeline + model locations.
         self._diarizer = None
         self._diar_clusters = None
-        self._diar_segmentation_dir = os.getenv(
-            "SHERPA_ASR_DIAR_SEGMENTATION_DIR"
-        ) or self.BUNDLED_DIAR_SEGMENTATION_DIR
-        self._diar_embedding_dir = os.getenv(
-            "SHERPA_ASR_DIAR_EMBEDDING_DIR"
-        ) or self.BUNDLED_DIAR_EMBEDDING_DIR
+        self._diar_segmentation_dir = self._resolve_diar_dir(
+            "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
+            "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
+            _diar_segmentation_repo(),
+            self.BUNDLED_DIAR_SEGMENTATION_DIR,
+        )
+        self._diar_embedding_dir = self._resolve_diar_dir(
+            "SHERPA_ASR_DIAR_EMBEDDING_DIR",
+            "SHERPA_ASR_DIAR_EMBEDDING_REPO",
+            _diar_embedding_repo(),
+            self.BUNDLED_DIAR_EMBEDDING_DIR,
+        )
 
     @classmethod
     def _find_model_files(cls, model_dir):
@@ -312,6 +414,7 @@ class _SherpaOnnxASR:
         targeted a different directory). Raises an actionable error when
         the ``huggingface-hub`` package is unavailable.
         """
+        repo_id = _asr_model_repo()
         try:
             from huggingface_hub import snapshot_download
         except ImportError as exc:
@@ -320,20 +423,34 @@ class _SherpaOnnxASR:
                 f"{self._model_dir} and huggingface-hub is not installed. "
                 "Install the audio-transcription extra (all-formats), or "
                 "download the model manually from "
-                f"https://huggingface.co/{SHERPA_ASR_MODEL_REPO} into "
+                f"https://huggingface.co/{repo_id} into "
                 f"{self._model_dir}."
             ) from exc
 
+        # Glob patterns keep the download working for int8 and fp32
+        # exports of any configured repo (SHERPA_ASR_MODEL_FILES lists
+        # the default repo's exact layout and stays in use by the
+        # post-install script).
+        allow_patterns = [
+            "encoder*.onnx",
+            "encoder*.weights",
+            "decoder*.onnx",
+            "joiner*.onnx",
+            "tokens.txt",
+        ]
+        size_hint = (
+            "~670MB " if repo_id == SHERPA_ASR_MODEL_REPO else ""
+        )
         print(
-            f"[asr] Downloading {SHERPA_ASR_MODEL_REPO} (~670MB) "
+            f"[asr] Downloading {repo_id} {size_hint}"
             f"into {self._model_dir} ...",
             flush=True,
         )
         os.makedirs(self._model_dir, exist_ok=True)
         snapshot_download(
-            repo_id=SHERPA_ASR_MODEL_REPO,
+            repo_id=repo_id,
             local_dir=self._model_dir,
-            allow_patterns=list(SHERPA_ASR_MODEL_FILES),
+            allow_patterns=allow_patterns,
         )
         files = self._find_model_files(self._model_dir)
         if files is None:
@@ -358,7 +475,7 @@ class _SherpaOnnxASR:
         directory = Path(model_dir)
         if not directory.is_dir():
             return None
-        exact = directory / SHERPA_DIAR_SEGMENTATION_FILE
+        exact = directory / _diar_segmentation_file()
         if exact.is_file():
             return str(exact)
         matches = sorted(directory.glob("model*.onnx"))
@@ -370,7 +487,7 @@ class _SherpaOnnxASR:
         directory = Path(model_dir)
         if not directory.is_dir():
             return None
-        exact = directory / SHERPA_DIAR_EMBEDDING_FILE
+        exact = directory / _diar_embedding_file()
         if exact.is_file():
             return str(exact)
         matches = sorted(directory.glob("*.onnx"))
@@ -391,21 +508,21 @@ class _SherpaOnnxASR:
                 "huggingface-hub is not installed. Install the "
                 "audio-transcription extra (all-formats), or download "
                 "them manually from "
-                f"https://huggingface.co/{SHERPA_DIAR_SEGMENTATION_REPO} "
+                f"https://huggingface.co/{_diar_segmentation_repo()} "
                 "and "
-                f"https://huggingface.co/{SHERPA_DIAR_EMBEDDING_REPO}."
+                f"https://huggingface.co/{_diar_embedding_repo()}."
             ) from exc
 
         jobs = (
             (
-                SHERPA_DIAR_SEGMENTATION_REPO,
-                SHERPA_DIAR_SEGMENTATION_FILE,
+                _diar_segmentation_repo(),
+                _diar_segmentation_file(),
                 self._diar_segmentation_dir,
                 self._find_diar_model_files,
             ),
             (
-                SHERPA_DIAR_EMBEDDING_REPO,
-                SHERPA_DIAR_EMBEDDING_FILE,
+                _diar_embedding_repo(),
+                _diar_embedding_file(),
                 self._diar_embedding_dir,
                 self._find_diar_embedding_file,
             ),

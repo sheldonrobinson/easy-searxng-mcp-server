@@ -348,6 +348,8 @@ and `SHERPA_ASR_DIAR_EMBEDDING_MODEL`, (2) directory overrides via
 `SHERPA_ASR_DIAR_SEGMENTATION_DIR` / `SHERPA_ASR_DIAR_EMBEDDING_DIR`,
 (3) the bundled `models/models--csukuangfj--...` directories, which the
 post-install script downloads or which download on first use at runtime.
+The source repos and file names are configurable as well (see
+[Model selection](#model-selection-cli-options-and-environment-variables)).
 
 When enabled, transcripts are rendered as speaker turns using the ASR
 model's token-level timestamps:
@@ -366,6 +368,47 @@ and works with audio or video input; input at a non-16kHz sample rate is
 resampled (ffmpeg when available, linear interpolation otherwise) because
 the diarization pipeline, unlike the ASR model, does not resample
 internally.
+
+#### Model selection (CLI options and environment variables)
+
+The speech transcription, speaker segmentation, and speaker
+recognition (embedding) models can be swapped without code changes.
+Every setting is available both as a command-line option (highest
+precedence) and as an environment variable; unset values fall back to
+the environment and then to the built-in defaults. Custom Hugging Face
+repos are downloaded on first use into their own
+`models/models--<owner>--<name>` cache directory.
+
+| Purpose | CLI option | Environment variable | Default |
+| --- | --- | --- | --- |
+| Transcription model repo | `--asr-model-repo` | `SHERPA_ASR_MODEL_REPO` | `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8` |
+| Transcription model dir | `--asr-model-dir` | `SHERPA_ASR_MODEL_DIR` (legacy `NEMO_ASR_MODEL_DIR`) | bundled cache dir |
+| Segmentation model file | `--diar-segmentation-model` | `SHERPA_ASR_DIAR_SEGMENTATION_MODEL` | downloaded from the repo |
+| Segmentation model dir | `--diar-segmentation-dir` | `SHERPA_ASR_DIAR_SEGMENTATION_DIR` | bundled cache dir |
+| Segmentation model repo | `--diar-segmentation-repo` | `SHERPA_ASR_DIAR_SEGMENTATION_REPO` | `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` |
+| Segmentation repo file | `--diar-segmentation-file` | `SHERPA_ASR_DIAR_SEGMENTATION_FILE` | `model.onnx` |
+| Embedding model file | `--diar-embedding-model` | `SHERPA_ASR_DIAR_EMBEDDING_MODEL` | downloaded from the repo |
+| Embedding model dir | `--diar-embedding-dir` | `SHERPA_ASR_DIAR_EMBEDDING_DIR` | bundled cache dir |
+| Embedding model repo | `--diar-embedding-repo` | `SHERPA_ASR_DIAR_EMBEDDING_REPO` | `csukuangfj/speaker-embedding-models` |
+| Embedding repo file | `--diar-embedding-file` | `SHERPA_ASR_DIAR_EMBEDDING_FILE` | `3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx` |
+
+For example, to run transcription with a different Parakeet export and
+diarize with a NeMo TitaNet embedding:
+
+```bash
+easy-searxng-mcp-server --searxng-url auto \
+  --asr-model-repo csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 \
+  --diar-embedding-repo csukuangfj/speaker-embedding-models \
+  --diar-embedding-file nemo_en_titanet_small.onnx
+```
+
+Local files take precedence over downloads: point
+`--diar-segmentation-model` / `--diar-embedding-model` at an `.onnx`
+file (or `--asr-model-dir` / `--diar-*-dir` at a directory) to run
+fully offline without touching Hugging Face. Transcription model repos
+are downloaded with encoder/decoder/joiner/tokens glob patterns, so
+both int8 and fp32 exports work; local directories are also located
+by glob, keeping fp32 and int8 layouts interchangeable.
 
 ### YouTube and Dailymotion video transcription
 

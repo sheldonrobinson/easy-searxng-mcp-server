@@ -48,6 +48,11 @@ from common.config import setup_logger
 from tavily.adapter import (
     DEFAULT_EMBEDDINGS_DIM,
     DEFAULT_LOCAL_EMBEDDINGS_MODEL,
+    SHERPA_ASR_MODEL_REPO,
+    SHERPA_DIAR_EMBEDDING_FILE,
+    SHERPA_DIAR_EMBEDDING_REPO,
+    SHERPA_DIAR_SEGMENTATION_FILE,
+    SHERPA_DIAR_SEGMENTATION_REPO,
     TavilyAdapter,
     TavilyAdapterConfig,
 )
@@ -545,6 +550,36 @@ def _is_stdio_pipe_error(exc: BaseException) -> bool:
 # ---------------------------------------------------------------------------
 
 
+_MODEL_OPTION_ENV_VARS = {
+    "asr_model_repo": "SHERPA_ASR_MODEL_REPO",
+    "asr_model_dir": "SHERPA_ASR_MODEL_DIR",
+    "diar_segmentation_model": "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
+    "diar_segmentation_dir": "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
+    "diar_segmentation_repo": "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
+    "diar_segmentation_file": "SHERPA_ASR_DIAR_SEGMENTATION_FILE",
+    "diar_embedding_model": "SHERPA_ASR_DIAR_EMBEDDING_MODEL",
+    "diar_embedding_dir": "SHERPA_ASR_DIAR_EMBEDDING_DIR",
+    "diar_embedding_repo": "SHERPA_ASR_DIAR_EMBEDDING_REPO",
+    "diar_embedding_file": "SHERPA_ASR_DIAR_EMBEDDING_FILE",
+}
+
+
+def _apply_model_options(args) -> None:
+    """Export speech-model CLI options into the environment.
+
+    The transcriber reads its model configuration lazily from
+    environment variables, so mapping CLI options onto the same
+    variables keeps a single resolution path: CLI option >
+    environment variable > built-in default. Unset options leave any
+    environment value in place.
+    """
+    for arg_name, env_name in _MODEL_OPTION_ENV_VARS.items():
+        value = getattr(args, arg_name, None)
+        if value:
+            os.environ[env_name] = str(value)
+            logger.debug("Model option %s set from CLI: %s", env_name, value)
+
+
 def main() -> None:
     """Main entry point for Konnek SearXNG MCP Server."""
     version = _get_package_version()
@@ -656,7 +691,114 @@ def main() -> None:
         help=f"Embedding dimension (default: {DEFAULT_EMBEDDINGS_DIM}).",
     )
 
+    model_group = parser.add_argument_group(
+        "speech model configuration",
+        "Model selection for speech transcription and (opt-in) speaker "
+        "diarization. Each option overrides the matching environment "
+        "variable; unset options fall back to the environment and then "
+        "to the built-in defaults.",
+    )
+    model_group.add_argument(
+        "--asr-model-repo",
+        type=str,
+        default=None,
+        help=(
+            "Hugging Face repo of the speech transcription model "
+            f"(default: {SHERPA_ASR_MODEL_REPO}; env: SHERPA_ASR_MODEL_REPO)."
+        ),
+    )
+    model_group.add_argument(
+        "--asr-model-dir",
+        type=str,
+        default=None,
+        help=(
+            "Local directory holding the transcription model files "
+            "(encoder/decoder/joiner/tokens); overrides the repo "
+            "(env: SHERPA_ASR_MODEL_DIR, legacy NEMO_ASR_MODEL_DIR)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-segmentation-model",
+        type=str,
+        default=None,
+        help=(
+            "Local .onnx path of the speaker segmentation model; skips "
+            "the download (env: SHERPA_ASR_DIAR_SEGMENTATION_MODEL)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-segmentation-dir",
+        type=str,
+        default=None,
+        help=(
+            "Local directory holding the speaker segmentation model "
+            "(env: SHERPA_ASR_DIAR_SEGMENTATION_DIR)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-segmentation-repo",
+        type=str,
+        default=None,
+        help=(
+            "Hugging Face repo of the speaker segmentation model "
+            f"(default: {SHERPA_DIAR_SEGMENTATION_REPO}; "
+            "env: SHERPA_ASR_DIAR_SEGMENTATION_REPO)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-segmentation-file",
+        type=str,
+        default=None,
+        help=(
+            "File to download from the segmentation repo "
+            f"(default: {SHERPA_DIAR_SEGMENTATION_FILE}; "
+            "env: SHERPA_ASR_DIAR_SEGMENTATION_FILE)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-embedding-model",
+        type=str,
+        default=None,
+        help=(
+            "Local .onnx path of the speaker embedding model; skips the "
+            "download (env: SHERPA_ASR_DIAR_EMBEDDING_MODEL)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-embedding-dir",
+        type=str,
+        default=None,
+        help=(
+            "Local directory holding the speaker embedding model "
+            "(env: SHERPA_ASR_DIAR_EMBEDDING_DIR)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-embedding-repo",
+        type=str,
+        default=None,
+        help=(
+            "Hugging Face repo of the speaker embedding model "
+            f"(default: {SHERPA_DIAR_EMBEDDING_REPO}; "
+            "env: SHERPA_ASR_DIAR_EMBEDDING_REPO)."
+        ),
+    )
+    model_group.add_argument(
+        "--diar-embedding-file",
+        type=str,
+        default=None,
+        help=(
+            "File to download from the embedding repo "
+            f"(default: {SHERPA_DIAR_EMBEDDING_FILE}; "
+            "env: SHERPA_ASR_DIAR_EMBEDDING_FILE)."
+        ),
+    )
+
     args = parser.parse_args()
+
+    # Speech model configuration: CLI options override the environment
+    # (the transcriber reads the same variables lazily).
+    _apply_model_options(args)
 
     # Windows stdio: reconfigure stdout/stderr to UTF-8 so the MCP stdio
     # transport does not crash with OSError: [Errno 22] Invalid argument
