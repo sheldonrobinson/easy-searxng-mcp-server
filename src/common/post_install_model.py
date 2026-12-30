@@ -9,8 +9,8 @@ is enabled. It downloads:
   for audio transcription, and
 - the speaker diarization models
   (csukuangfj/sherpa-onnx-pyannote-segmentation-3-0 + the
-  3dspeaker ERes2Net embedding from csukuangfj/speaker-embedding-models,
-  ~46MB combined) used when transcription is launched with
+  3D-Speaker CAM++ embedding from csukuangfj/speaker-embedding-models,
+  ~36MB combined) used when transcription is launched with
   SHERPA_ASR_DIARIZE=1.
 
 Both come from Hugging Face into the models/ directory so that audio
@@ -38,7 +38,7 @@ DIAR_MODELS = (
     ),
     (
         "csukuangfj/speaker-embedding-models",
-        "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+        "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
         "models--csukuangfj--speaker-embedding-models",
     ),
 )
@@ -81,7 +81,7 @@ def ensure_asr_model(project_root, snapshot_download):
 
 
 def ensure_diar_models(project_root, snapshot_download):
-    """Download the speaker diarization models (~46MB) when missing.
+    """Download the speaker diarization models (~36MB) when missing.
 
     They are only required when transcription runs with diarization
     enabled (SHERPA_ASR_DIARIZE=1); failures are non-fatal because the

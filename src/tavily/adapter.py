@@ -51,14 +51,14 @@ SHERPA_ASR_MODEL_FILES = (
 # pyannote segmentation model finds speech regions; the speaker
 # embedding model computes a vector per region that FastClustering
 # groups into speakers. Both ship in the sherpa-onnx project's
-# Hugging Face repos (~6MB + ~40MB).
+# Hugging Face repos (~6MB + ~30MB).
 SHERPA_DIAR_SEGMENTATION_REPO = (
     "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0"
 )
 SHERPA_DIAR_SEGMENTATION_FILE = "model.onnx"
 SHERPA_DIAR_EMBEDDING_REPO = "csukuangfj/speaker-embedding-models"
 SHERPA_DIAR_EMBEDDING_FILE = (
-    "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+    "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
 )
 _SHERPA_DIAR_TRUTHY = {"1", "true", "yes", "on"}
 
@@ -377,7 +377,7 @@ class _SherpaOnnxASR:
         return str(matches[0]) if matches else None
 
     def _download_diar_models(self):
-        """Download the segmentation + embedding models (~46MB combined).
+        """Download the segmentation + embedding models (~36MB combined).
 
         Covers installs where the post-install download did not run.
         Raises an actionable error when ``huggingface-hub`` is

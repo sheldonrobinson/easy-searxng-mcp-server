@@ -326,7 +326,7 @@ Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-on
 #### Speaker diarization
 
 Transcription can additionally label **who spoke when** (speaker
-diarization). It is opt-in because it adds a one-time ~46MB model
+diarization). It is opt-in because it adds a one-time ~36MB model
 download and extra processing per file:
 
 ```bash
@@ -339,7 +339,7 @@ set SHERPA_ASR_NUM_SPEAKERS=2
 
 Diarization combines the [pyannote segmentation 3.0 ONNX export]
 (https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0)
-(speech regions) with the 3D-Speaker ERes2Net embedding model from the
+(speech regions) with the 3D-Speaker CAM++ (campplus voxceleb) embedding model from the
 [sherpa-onnx speaker embedding collection]
 (https://huggingface.co/csukuangfj/speaker-embedding-models) (per-region
 speaker vectors, clustered with sherpa-onnx FastClustering). Both are
