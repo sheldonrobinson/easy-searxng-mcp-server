@@ -230,9 +230,14 @@ class SherpaOnnxASRTests(unittest.TestCase):
 
     def test_sherpa_available_probes_without_importing(self):
         """The availability check locates the package without executing it."""
-        self.assertTrue(adapter._sherpa_available())
+        sentinel = object()
+        with patch("importlib.util.find_spec", return_value=sentinel):
+            self.assertTrue(adapter._sherpa_available())
 
         with patch("importlib.util.find_spec", return_value=None):
+            self.assertFalse(adapter._sherpa_available())
+
+        with patch("importlib.util.find_spec", side_effect=ImportError("boom")):
             self.assertFalse(adapter._sherpa_available())
 
     def test_find_model_files_globs_int8_layout(self):
@@ -275,6 +280,11 @@ class SherpaOnnxASRTests(unittest.TestCase):
         import os
         import tempfile
         import wave
+
+        try:
+            import soundfile  # noqa: F401
+        except ImportError:
+            self.skipTest("soundfile is not installed in this environment")
 
         left = [1000, -1000, 3000, -3000]
         right = [500, 500, -500, -500]
