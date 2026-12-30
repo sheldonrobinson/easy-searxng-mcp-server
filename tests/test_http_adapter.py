@@ -311,6 +311,42 @@ class HttpSearchAdapterTests(IsolatedAsyncioTestCase):
         self.assertIn("search.formats", message)
         self.assertIn("--embedded", message)
 
+    async def test_limiter_homepage_redirect_reports_rate_limiting(self):
+        # Landing on the instance homepage for BOTH the JSON request and
+        # the HTML fallback is the limiter's silent-redirect throttle, so
+        # the error must say rate limiting, not misconfigured JSON.
+        homepage = FakeResponse(
+            "text/html; charset=utf-8",
+            body=(
+                "<!DOCTYPE html><html><head>"
+                '<meta name="endpoint" content="index">'
+                "</head><body>SearXNG homepage</body></html>"
+            ),
+        )
+
+        with self.assertRaises(SearchError) as raised:
+            await self.search_with(homepage, homepage)
+
+        message = str(raised.exception)
+        self.assertIn("redirected the search to its homepage", message)
+        self.assertIn("throttl", message)
+        self.assertIn("rate limit", message.lower())
+
+    async def test_results_page_is_not_mistaken_for_homepage(self):
+        self.assertFalse(
+            adapters.HttpSearchAdapter._looks_like_homepage(RESULT_HTML)
+        )
+        self.assertTrue(
+            adapters.HttpSearchAdapter._looks_like_homepage(
+                '<meta name="endpoint" content="index">'
+            )
+        )
+        self.assertTrue(
+            adapters.HttpSearchAdapter._looks_like_homepage(
+                "<title>Redirecting...</title>"
+            )
+        )
+
     async def test_json_content_type_with_charset_is_accepted(self):
         payload = {
             "results": [

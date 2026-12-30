@@ -15,6 +15,7 @@ Transports:
 
 import argparse
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -41,7 +42,7 @@ from mcp.types import (
 from searxng_mcp import SearchError, SearchParameters, SearchPort, SearchQuery
 from searxng_mcp import HttpSearchAdapter
 from searxng_mcp.adapters import SearchResult, SearchResultCollection
-from searxng_mcp.auto_select import AutoSelectionError, select_instance
+from searxng_mcp.auto_select import select_instance
 
 from common.config import setup_logger
 from tavily.adapter import (
@@ -166,7 +167,7 @@ class KonnekSearchPort(SearchPort):
             await asyncio.sleep(0.05)
         if self._startup_error is not None:
             raise SearchError(
-                f"Embedded SearXNG startup failed: {self._startup_error}"
+                f"SearXNG startup failed: {self._startup_error}"
             ) from self._startup_error
         if self._adapter is None:  # Defensive: ready requires a URL or error.
             raise SearchError("SearXNG backend is not configured")
@@ -484,6 +485,61 @@ def _start_embedded_searxng_async(
     return thread
 
 
+def _start_auto_select_async(
+    search_port: KonnekSearchPort, enable_bypass: bool
+) -> threading.Thread:
+    """Resolve ``--searxng-url auto`` without delaying MCP transport startup.
+
+    Instance selection fetches the searx.space registry, geolocates and
+    probes candidates, which can take tens of seconds. Blocking the stdio
+    handshake on that work makes clients time out and kill the server, so
+    selection runs in the background: the transport starts immediately and
+    early searches wait on the deferred search port. A failed selection is
+    surfaced as a SearchError on the first search instead of exiting
+    before the MCP client has connected.
+    """
+
+    def _resolve_auto():
+        try:
+            instance_url = select_instance(enable_bypass=enable_bypass)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.error("SearXNG auto-selection failed: %s", exc)
+            search_port.set_startup_error(exc)
+        else:
+            logger.info("Auto-selected SearXNG instance: %s", instance_url)
+            search_port.set_instance_url(instance_url)
+
+    thread = threading.Thread(
+        target=_resolve_auto,
+        name="searxng-auto-select",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _is_stdio_pipe_error(exc: BaseException) -> bool:
+    """Return True when exc is only the stdio pipe being closed.
+
+    When an MCP client times out during the handshake, crashes, or is
+    interrupted, it closes the server's stdout pipe mid-write. Windows
+    reports flushing to that closed pipe as ``OSError: [Errno 22]
+    Invalid argument`` (other platforms report EPIPE/EBADF), and anyio
+    wraps the transport writer failure in an ExceptionGroup. Without
+    handling, the server printed a full traceback after the client had
+    already gone.
+    """
+    if isinstance(exc, OSError):
+        return exc.errno in (errno.EINVAL, errno.EPIPE, errno.EBADF)
+    # ExceptionGroup duck-typing (builtins on 3.11+, the exceptiongroup
+    # backport on older interpreters) so anyio task-group failures are
+    # inspected recursively.
+    subexceptions = getattr(exc, "exceptions", None)
+    if subexceptions is not None:
+        return all(_is_stdio_pipe_error(e) for e in subexceptions)
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -639,7 +695,10 @@ def main() -> None:
     else:
         embeddings_dim = DEFAULT_EMBEDDINGS_DIM
 
-    # Determine SearXNG URL
+    # Determine SearXNG URL. 'auto' is resolved in the background after the
+    # MCP transport starts (see _start_auto_select_async) so the handshake
+    # never waits on registry fetches and instance probing.
+    searxng_url_auto = False
     if args.embedded:
         searxng_url = f"http://{args.sxng_host}:{args.sxng_port}"
     else:
@@ -649,15 +708,8 @@ def main() -> None:
             or ""
         )
         if requested_url.strip().lower() == "auto":
-            logger.info("Auto-selecting a SearXNG instance...")
-            try:
-                searxng_url = select_instance(
-                    enable_bypass=args.enable_bypass,
-                )
-            except AutoSelectionError as exc:
-                raise SystemExit(
-                    f"--searxng-url auto failed: {exc}"
-                ) from exc
+            searxng_url_auto = True
+            searxng_url = None  # Resolved by the background thread.
         elif args.searxng_url:
             searxng_url = args.searxng_url
         elif os.getenv("SEARXNG_URL"):
@@ -690,6 +742,18 @@ def main() -> None:
             args.sxng_port,
             search_port,
         )
+    elif searxng_url_auto:
+        logger.info(
+            "Auto-selecting a SearXNG instance in the background; "
+            "early searches wait for the selection to finish..."
+        )
+        search_port = KonnekSearchPort(
+            enable_bypass=args.enable_bypass,
+        )
+        _start_auto_select_async(
+            search_port,
+            args.enable_bypass,
+        )
     else:
         search_port = KonnekSearchPort(
             instance_url=searxng_url,
@@ -711,6 +775,18 @@ def main() -> None:
                         write_stream,
                         mcp_server.create_initialization_options(),
                     )
+            except Exception as exc:
+                if _is_stdio_pipe_error(exc):
+                    # The MCP client closed (or crashed) the stdio pipe,
+                    # typically after a handshake timeout; Windows reports
+                    # flushing to the closed pipe as OSError [Errno 22]
+                    # Invalid argument. Shut down cleanly instead of
+                    # crashing with a traceback the client will never read.
+                    logger.error(
+                        "stdio pipe closed by client; shutting down: %s", exc
+                    )
+                    return
+                raise
             finally:
                 await search_port.close()
 

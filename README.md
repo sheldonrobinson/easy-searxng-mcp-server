@@ -126,8 +126,10 @@ search:
 
 The MCP `safe_search` argument is forwarded to SearXNG as `safesearch`.
 Browser access alone does not guarantee unattended access: Anubis or similar
-anti-bot systems can return an HTML challenge with HTTP 200, and a rate-limited
-instance can return HTTP 429. Automatic Anubis challenge solving is disabled by
+anti-bot systems can return an HTML challenge with HTTP 200, and a
+rate-limited instance can return HTTP 429 or silently redirect `/search` to
+the instance homepage (which the client detects and reports as rate
+limiting). Automatic Anubis challenge solving is disabled by
 default; pass `enable-bypass` to opt in. When enabled and the client detects an
 Anubis challenge, it attempts to solve it locally and retries the request with
 the resulting cookie.
@@ -166,9 +168,12 @@ SearXNG instance for you:
      registry quality grade (`http.grade`), then measured TCP-connect latency,
      then the registry's median search timing and score.
 
-If no instance conforms (for example, every same-region host requires Anubis
-bypass but `--enable-bypass` was not passed), the server exits with a clear
-error and you can pick an instance manually or use `--embedded`.
+Selection runs in the background after the MCP transport starts, so the
+handshake completes immediately instead of waiting on registry fetches and
+instance probing. Early searches wait for the selection to finish; if no
+instance conforms (for example, every same-region host requires Anubis
+bypass but `--enable-bypass` was not passed), the first search fails with an
+error explaining the conformance options.
 
 Example:
 

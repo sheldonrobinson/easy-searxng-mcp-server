@@ -263,6 +263,23 @@ class HttpSearchAdapter(SearchPort):
                 return True
         return False
 
+    @staticmethod
+    def _looks_like_homepage(body: str) -> bool:
+        """Whether body is the SearXNG homepage rather than a results page.
+
+        The SearXNG limiter throttles bursts of automated requests by
+        silently redirecting /search to the instance homepage (HTTP 302
+        to '/', which HTTP clients follow to a 200 HTML page without any
+        result markup). Distinguishing this from a JSON-disabled instance
+        matters: a JSON-disabled instance still serves real results over
+        HTML, so landing on the homepage for BOTH attempts means the
+        client is being rate limited, not misconfigured.
+        """
+        lowered = body.lower()
+        if 'name="endpoint" content="index"' in lowered:
+            return True
+        return "<title>redirecting...</title>" in lowered
+
     async def search(self, query: SearchQuery, parameters: SearchParameters):
         """Perform a search via HTTP to a SearXNG instance."""
         url = self._search_url(query, parameters, json_output=True)
@@ -379,6 +396,19 @@ class HttpSearchAdapter(SearchPort):
             results = self._parse_html_results(body, parameters.max_results)
             if results is not None:
                 return SearchResultCollection(results=results)
+            if self._looks_like_homepage(body):
+                # Both the JSON request and the HTML fallback landed on
+                # the instance homepage: the limiter is throttling this
+                # client by silently redirecting /search to '/'.
+                raise SearchError(
+                    f"SearXNG instance {self.instance_url} redirected the "
+                    "search to its homepage, which means its bot limiter "
+                    "is throttling automated requests from this client "
+                    "(the rate limiter redirects /search to '/' instead of "
+                    "answering). Wait for the throttle window to pass, "
+                    "reduce request volume, use --embedded, or configure "
+                    "another instance from https://searx.space/."
+                )
 
         raise SearchError(
             f"SearXNG instance {self.instance_url} returned {content_type} "
