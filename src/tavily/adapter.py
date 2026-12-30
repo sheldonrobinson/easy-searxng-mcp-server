@@ -47,6 +47,21 @@ SHERPA_ASR_MODEL_FILES = (
     "tokens.txt",
 )
 
+# Speaker diarization models (opt-in via SHERPA_ASR_DIARIZE=1). The
+# pyannote segmentation model finds speech regions; the speaker
+# embedding model computes a vector per region that FastClustering
+# groups into speakers. Both ship in the sherpa-onnx project's
+# Hugging Face repos (~6MB + ~40MB).
+SHERPA_DIAR_SEGMENTATION_REPO = (
+    "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0"
+)
+SHERPA_DIAR_SEGMENTATION_FILE = "model.onnx"
+SHERPA_DIAR_EMBEDDING_REPO = "csukuangfj/speaker-embedding-models"
+SHERPA_DIAR_EMBEDDING_FILE = (
+    "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+)
+_SHERPA_DIAR_TRUTHY = {"1", "true", "yes", "on"}
+
 
 def _sherpa_available() -> bool:
     """Cheap sherpa-onnx availability check without importing it.
@@ -192,6 +207,22 @@ class _SherpaOnnxASR:
         "models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
     )
 
+    # Bundled diarization model directories (relative to package)
+    BUNDLED_DIAR_SEGMENTATION_DIR = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "..",
+        "models",
+        "models--csukuangfj--sherpa-onnx-pyannote-segmentation-3-0",
+    )
+    BUNDLED_DIAR_EMBEDDING_DIR = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "..",
+        "models",
+        "models--csukuangfj--speaker-embedding-models",
+    )
+
     ACCEPTED_FILE_EXTENSIONS = [
         ".wav", ".mp3", ".m4a", ".mp4", ".ogg", ".webm",
         ".avi", ".mov", ".mkv",
@@ -216,6 +247,16 @@ class _SherpaOnnxASR:
             or os.getenv("NEMO_ASR_MODEL_DIR")  # legacy alias
         )
         self._model_dir = configured_dir or self.BUNDLED_MODEL_DIR
+
+        # Speaker diarization (opt-in): lazy pipeline + model locations.
+        self._diarizer = None
+        self._diar_clusters = None
+        self._diar_segmentation_dir = os.getenv(
+            "SHERPA_ASR_DIAR_SEGMENTATION_DIR"
+        ) or self.BUNDLED_DIAR_SEGMENTATION_DIR
+        self._diar_embedding_dir = os.getenv(
+            "SHERPA_ASR_DIAR_EMBEDDING_DIR"
+        ) or self.BUNDLED_DIAR_EMBEDDING_DIR
 
     @classmethod
     def _find_model_files(cls, model_dir):
@@ -301,6 +342,370 @@ class _SherpaOnnxASR:
                 f"still missing under {self._model_dir}"
             )
         return files
+
+    # ------------------------------------------------------------------
+    # Speaker diarization (opt-in via SHERPA_ASR_DIARIZE=1 or diarize=True)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def _find_diar_model_files(cls, model_dir):
+        """Locate the pyannote segmentation model under ``model_dir``.
+
+        Prefers the fp32 ``model.onnx`` export over ``model.int8.onnx``
+        (both are tiny; fp32 is the reference export used by the
+        sherpa-onnx examples). Returns ``None`` when absent.
+        """
+        directory = Path(model_dir)
+        if not directory.is_dir():
+            return None
+        exact = directory / SHERPA_DIAR_SEGMENTATION_FILE
+        if exact.is_file():
+            return str(exact)
+        matches = sorted(directory.glob("model*.onnx"))
+        return str(matches[0]) if matches else None
+
+    @classmethod
+    def _find_diar_embedding_file(cls, model_dir):
+        """Locate the speaker-embedding ONNX file under ``model_dir``."""
+        directory = Path(model_dir)
+        if not directory.is_dir():
+            return None
+        exact = directory / SHERPA_DIAR_EMBEDDING_FILE
+        if exact.is_file():
+            return str(exact)
+        matches = sorted(directory.glob("*.onnx"))
+        return str(matches[0]) if matches else None
+
+    def _download_diar_models(self):
+        """Download the segmentation + embedding models (~46MB combined).
+
+        Covers installs where the post-install download did not run.
+        Raises an actionable error when ``huggingface-hub`` is
+        unavailable.
+        """
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError as exc:
+            raise ImportError(
+                "Speaker diarization models not found and "
+                "huggingface-hub is not installed. Install the "
+                "audio-transcription extra (all-formats), or download "
+                "them manually from "
+                f"https://huggingface.co/{SHERPA_DIAR_SEGMENTATION_REPO} "
+                "and "
+                f"https://huggingface.co/{SHERPA_DIAR_EMBEDDING_REPO}."
+            ) from exc
+
+        jobs = (
+            (
+                SHERPA_DIAR_SEGMENTATION_REPO,
+                SHERPA_DIAR_SEGMENTATION_FILE,
+                self._diar_segmentation_dir,
+                self._find_diar_model_files,
+            ),
+            (
+                SHERPA_DIAR_EMBEDDING_REPO,
+                SHERPA_DIAR_EMBEDDING_FILE,
+                self._diar_embedding_dir,
+                self._find_diar_embedding_file,
+            ),
+        )
+        paths = []
+        for repo_id, filename, target_dir, finder in jobs:
+            path = finder(target_dir)
+            if path is None:
+                print(
+                    f"[asr] Downloading diarization model {repo_id} "
+                    f"({filename}) into {target_dir} ...",
+                    flush=True,
+                )
+                os.makedirs(target_dir, exist_ok=True)
+                snapshot_download(
+                    repo_id=repo_id,
+                    local_dir=target_dir,
+                    allow_patterns=[filename],
+                )
+                path = finder(target_dir)
+                if path is None:
+                    raise RuntimeError(
+                        "Diarization model download finished but "
+                        f"{filename} is still missing under "
+                        f"{target_dir}"
+                    )
+            paths.append(path)
+        return tuple(paths)
+
+    def _resolve_diar_model_files(self):
+        """Return ``(segmentation_model, embedding_model)`` paths."""
+        seg_model = os.getenv("SHERPA_ASR_DIAR_SEGMENTATION_MODEL")
+        emb_model = os.getenv("SHERPA_ASR_DIAR_EMBEDDING_MODEL")
+        found_seg = seg_model or self._find_diar_model_files(
+            self._diar_segmentation_dir
+        )
+        found_emb = emb_model or self._find_diar_embedding_file(
+            self._diar_embedding_dir
+        )
+        if found_seg and found_emb:
+            return found_seg, found_emb
+        downloaded_seg, downloaded_emb = self._download_diar_models()
+        return found_seg or downloaded_seg, found_emb or downloaded_emb
+
+    @staticmethod
+    def _env_num_speakers():
+        """Forced speaker count from SHERPA_ASR_NUM_SPEAKERS (or None)."""
+        raw = (os.getenv("SHERPA_ASR_NUM_SPEAKERS") or "").strip()
+        if not raw:
+            return None
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _diarization_requested(diarize=None):
+        """Diarization is opt-in: explicit kwarg wins over the env flag."""
+        if diarize is not None:
+            return bool(diarize)
+        return (
+            os.getenv("SHERPA_ASR_DIARIZE", "").strip().lower()
+            in _SHERPA_DIAR_TRUTHY
+        )
+
+    def _get_diarizer(self, num_speakers=None):
+        """Build (or reconfigure) the speaker diarization pipeline.
+
+        ``num_speakers`` (kwarg or SHERPA_ASR_NUM_SPEAKERS) forces the
+        cluster count; the default (``-1``) auto-detects speakers with
+        a 0.5 cosine-distance threshold.
+        """
+        import sherpa_onnx
+
+        forced = num_speakers if num_speakers else self._env_num_speakers()
+        clusters = int(forced) if forced else -1
+
+        if self._diarizer is not None and self._diar_clusters == clusters:
+            return self._diarizer
+
+        seg_model, emb_model = self._resolve_diar_model_files()
+        config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+            segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+                pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
+                    model=seg_model
+                )
+            ),
+            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                model=emb_model
+            ),
+            clustering=sherpa_onnx.FastClusteringConfig(
+                num_clusters=clusters, threshold=0.5
+            ),
+        )
+        if self._diarizer is None:
+            self._diarizer = sherpa_onnx.OfflineSpeakerDiarization(config)
+        else:
+            self._diarizer.set_config(config)
+        self._diar_clusters = clusters
+        return self._diarizer
+
+    def _resample_for_diarization(self, path, samples, sample_rate):
+        """Return 16kHz mono samples for the diarization pipeline.
+
+        Unlike the ASR recognizer, OfflineSpeakerDiarization does not
+        resample internally and expects 16kHz input. Prefer ffmpeg for
+        the conversion (better quality); fall back to numpy linear
+        interpolation when no ffmpeg binary is available.
+        """
+        if sample_rate == 16000:
+            return samples, sample_rate
+        tmp_fd, tmp_path = tempfile.mkstemp(suffix=".diar16k.wav")
+        os.close(tmp_fd)
+        try:
+            if self._convert_to_wav(path, tmp_path):
+                try:
+                    return self._load_audio_samples(tmp_path)
+                except Exception:  # pylint: disable=broad-except
+                    pass
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        duration = len(samples) / float(sample_rate)
+        n_new = max(1, int(round(duration * 16000)))
+        x_old = np.linspace(0.0, duration, num=len(samples), endpoint=False)
+        x_new = np.linspace(0.0, duration, num=n_new, endpoint=False)
+        return (
+            np.interp(x_new, x_old, samples).astype(np.float32),
+            16000,
+        )
+
+    def _diarize_segments(self, path, samples, sample_rate):
+        """Run diarization; return ``[(start_s, end_s, speaker), ...]``."""
+        diar_samples, _ = self._resample_for_diarization(
+            path, samples, sample_rate
+        )
+        diarizer = self._get_diarizer()
+        result = diarizer.process(
+            np.asarray(diar_samples, dtype=np.float32)
+        )
+        return [
+            (float(seg.start), float(seg.end), int(seg.speaker))
+            for seg in result.sort_by_start_time()
+        ]
+
+    @staticmethod
+    def _speaker_for_time(timestamp, segments):
+        """Return the index of the segment nearest to ``timestamp``.
+
+        Timestamps inside a segment score 0; others use the distance
+        to the closest boundary, so tokens in silence gaps still
+        attach to the nearest speaker region.
+        """
+        best_index = 0
+        best_distance = None
+        for index, (start, end, _speaker) in enumerate(segments):
+            if timestamp < start:
+                distance = start - timestamp
+            elif timestamp > end:
+                distance = timestamp - end
+            else:
+                distance = 0.0
+            if best_distance is None or distance < best_distance:
+                best_index = index
+                best_distance = distance
+        return best_index
+
+    @staticmethod
+    def _join_tokens(tokens):
+        """Rebuild text from ASR subword tokens.
+
+        The Parakeet tokenizer marks word starts with a leading space
+        (or the SentencePiece marker U+2581); continuation pieces and
+        punctuation attach directly. Special tokens (``<|...|>``) carry
+        timestamps but no text and are skipped.
+        """
+        parts = []
+        for index, token in enumerate(tokens):
+            token = token or ""
+            if token.startswith("<|") and token.endswith("|>"):
+                continue
+            if not token.strip():
+                continue
+            if index == 0 or token[0] in (" ", "\u2581"):
+                parts.append(" " + token.lstrip(" \u2581"))
+            else:
+                parts.append(token)
+        text = "".join(parts)
+        return re.sub(r"\s+", " ", text).strip()
+
+    @classmethod
+    def _build_speaker_turns(cls, segments, tokens, timestamps):
+        """Group ASR tokens into speaker turns from diarization segments.
+
+        Consecutive segments of the same speaker merge into one turn
+        spanning their combined time range. Returns
+        ``[(start, end, speaker, text), ...]``; empty when the
+        timestamps cannot be aligned.
+        """
+        if not segments or len(tokens) != len(timestamps) or not timestamps:
+            return []
+        by_segment = [[] for _ in segments]
+        previous_segment = None
+        for index, timestamp in enumerate(timestamps):
+            stripped = (tokens[index] or "").strip()
+            if (
+                previous_segment is not None
+                and stripped
+                and not any(ch.isalnum() for ch in stripped)
+            ):
+                # Punctuation-only tokens inherit the previous token's
+                # segment: TDT-predicted timestamps for sentence-ending
+                # punctuation can lag past the speaker change and would
+                # otherwise start the next turn with a stray period.
+                by_segment[previous_segment].append(index)
+                continue
+            previous_segment = cls._speaker_for_time(timestamp, segments)
+            by_segment[previous_segment].append(index)
+
+        turns = []
+        run = []
+        for position in range(len(segments)):
+            if run and segments[run[-1]][2] == segments[position][2]:
+                run.append(position)
+                continue
+            turn = cls._turn_from_run(segments, by_segment, run, tokens)
+            if turn:
+                turns.append(turn)
+            run = [position]
+        turn = cls._turn_from_run(segments, by_segment, run, tokens)
+        if turn:
+            turns.append(turn)
+        return turns
+
+    @staticmethod
+    def _turn_from_run(segments, by_segment, run, tokens):
+        """Merge one run of same-speaker segments into a turn tuple."""
+        if not run:
+            return None
+        speaker = segments[run[0]][2]
+        turn_tokens = [tokens[i] for pos in run for i in by_segment[pos]]
+        text = _SherpaOnnxASR._join_tokens(turn_tokens)
+        if not text:
+            return None
+        return (
+            segments[run[0]][0],
+            segments[run[-1]][1],
+            speaker,
+            text,
+        )
+
+    @staticmethod
+    def _format_timestamp(seconds):
+        """Render seconds as MM:SS (or H:MM:SS past one hour)."""
+        total = max(0, int(round(seconds)))
+        minutes, secs = divmod(total, 60)
+        hours, minutes = divmod(minutes, 60)
+        if hours:
+            return f"{hours}:{minutes:02d}:{secs:02d}"
+        return f"{minutes:02d}:{secs:02d}"
+
+    def _diarized_transcript(self, path, samples, sample_rate, result, prefix):
+        """Transcript with ``[MM:SS - MM:SS] SPEAKER_N:`` turns.
+
+        Falls back to a speaker timeline appended under the plain
+        transcript when token-level timestamps are unavailable.
+        """
+        segments = self._diarize_segments(path, samples, sample_rate)
+        text = (result.text or "").strip()
+        tokens = list(getattr(result, "tokens", None) or [])
+        timestamps = [
+            float(t) for t in (getattr(result, "timestamps", None) or [])
+        ]
+        if segments:
+            turns = self._build_speaker_turns(segments, tokens, timestamps)
+            if turns:
+                body = "\n".join(
+                    "[{0} - {1}] SPEAKER_{2}: {3}".format(
+                        self._format_timestamp(start),
+                        self._format_timestamp(end),
+                        speaker,
+                        turn_text,
+                    )
+                    for start, end, speaker, turn_text in turns
+                )
+                return f"### {prefix} Transcript (diarized):\n{body}"
+            # No token-level alignment available: report the timeline.
+            timeline = "\n".join(
+                "[{0} - {1}] SPEAKER_{2}".format(
+                    self._format_timestamp(start),
+                    self._format_timestamp(end),
+                    speaker,
+                )
+                for start, end, speaker in segments
+            )
+            return (
+                f"### {prefix} Transcript:\n{text}\n\n"
+                f"Speaker timeline:\n{timeline}"
+            )
+        return f"### {prefix} Transcript:\n{text}"
 
     def accepts(self, file_stream, stream_info, **kwargs):
         mimetype = (stream_info.mimetype or "").lower()
@@ -473,20 +878,43 @@ class _SherpaOnnxASR:
             return False
         return os.path.exists(dst) and os.path.getsize(dst) > 0
 
-    def _transcribe_file(self, path: str, prefix: str = "Audio", language=None) -> str:
+    def _transcribe_file(
+        self,
+        path: str,
+        prefix: str = "Audio",
+        language=None,
+        diarize=None,
+        num_speakers=None,
+    ) -> str:
         """Transcribe an audio file on disk and format the transcript.
 
         ``language`` is accepted for call compatibility and ignored: the
         Parakeet TDT redux model auto-detects its languages (English,
-        German, Spanish, French).
+        German, Spanish, French). Pass ``diarize=True`` (or set
+        ``SHERPA_ASR_DIARIZE=1``) to label speaker turns;
+        ``num_speakers`` (or ``SHERPA_ASR_NUM_SPEAKERS``) forces the
+        cluster count.
         """
         samples, sample_rate = self._load_audio_samples(path)
         model = self._get_model()
         stream = model.create_stream()
         stream.accept_waveform(sample_rate, samples)
         model.decode_stream(stream)
-        text = (stream.result.text or "").strip()
-        return f"### {prefix} Transcript:\n{text}" if text else "[No speech detected]"
+        result = stream.result
+        text = (result.text or "").strip()
+        if not text:
+            return "[No speech detected]"
+        if not self._diarization_requested(diarize):
+            return f"### {prefix} Transcript:\n{text}"
+        try:
+            return self._diarized_transcript(
+                path, samples, sample_rate, result, prefix
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            return (
+                f"### {prefix} Transcript:\n{text}\n\n"
+                f"[Speaker diarization failed: {exc}]"
+            )
 
     def transcribe(self, file_stream, **kwargs):
         """Transcribe audio/video bytes/stream to text with sherpa-onnx.
@@ -496,12 +924,18 @@ class _SherpaOnnxASR:
         written to a temporary file first because soundfile reads file
         paths, not file-like objects. Non-WAV containers (m4a, webm
         audio, ...) are converted to 16kHz WAV via ffmpeg when available.
+
+        Speaker diarization is opt-in: pass ``diarize=True`` or set
+        ``SHERPA_ASR_DIARIZE=1``; ``num_speakers`` forces the number
+        of speaker clusters (auto-detected by default).
         """
         try:
             mimetype = (kwargs.get("mimetype") or "").lower()
             extension = (kwargs.get("extension") or "").lower()
             video_path = kwargs.get("video_path")
             language = kwargs.get("language")
+            diarize = kwargs.get("diarize")
+            num_speakers = kwargs.get("num_speakers")
 
             is_video = (
                 video_path is not None
@@ -513,7 +947,11 @@ class _SherpaOnnxASR:
                 audio_path = self._extract_audio_from_video(file_stream, **kwargs)
                 try:
                     return self._transcribe_file(
-                        audio_path, prefix="Video", language=language
+                        audio_path,
+                        prefix="Video",
+                        language=language,
+                        diarize=diarize,
+                        num_speakers=num_speakers,
                     )
                 finally:
                     if os.path.exists(audio_path):
@@ -537,7 +975,13 @@ class _SherpaOnnxASR:
                     if self._convert_to_wav(tmp_path, conv_path):
                         transcribe_path = conv_path
                 try:
-                    return self._transcribe_file(transcribe_path, prefix="Audio", language=language)
+                    return self._transcribe_file(
+                        transcribe_path,
+                        prefix="Audio",
+                        language=language,
+                        diarize=diarize,
+                        num_speakers=num_speakers,
+                    )
                 finally:
                     if transcribe_path != tmp_path and os.path.exists(transcribe_path):
                         os.unlink(transcribe_path)

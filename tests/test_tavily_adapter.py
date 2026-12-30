@@ -29,9 +29,11 @@ class _FakeStream:
 class _FakeRecognizer:
     """Minimal sherpa-onnx OfflineRecognizer stand-in."""
 
-    def __init__(self, text=""):
+    def __init__(self, text="", tokens=None, timestamps=None):
         self.stream = _FakeStream()
         self._text = text
+        self._tokens = tokens
+        self._timestamps = timestamps
         self.decoded = 0
 
     def create_stream(self):
@@ -39,7 +41,11 @@ class _FakeRecognizer:
 
     def decode_stream(self, stream):
         self.decoded += 1
-        stream.result = SimpleNamespace(text=self._text)
+        stream.result = SimpleNamespace(
+            text=self._text,
+            tokens=self._tokens,
+            timestamps=self._timestamps,
+        )
 
 
 class FakeResponse:
@@ -421,6 +427,372 @@ class SherpaOnnxASRTests(unittest.TestCase):
         )
 
 
+def _live_diar_assets_ready():
+    """True when the ASR + diarization models and 2-speaker wav exist."""
+    asr_cls = adapter._SherpaOnnxASR
+    root = Path(__file__).resolve().parents[1]
+    try:
+        return (
+            asr_cls._find_model_files(asr_cls().BUNDLED_MODEL_DIR) is not None
+            and asr_cls._find_diar_model_files(
+                asr_cls().BUNDLED_DIAR_SEGMENTATION_DIR
+            ) is not None
+            and asr_cls._find_diar_embedding_file(
+                asr_cls().BUNDLED_DIAR_EMBEDDING_DIR
+            ) is not None
+            and (root / ".tmp" / "1-two-speakers-en.wav").is_file()
+        )
+    except Exception:
+        return False
+
+
+_LIVE_DIAR_READY = _live_diar_assets_ready()
+
+
+class DiarizationTests(unittest.TestCase):
+    """Speaker diarization: gating, alignment, and output format."""
+
+    DIAR_ENV_KEYS = (
+        "SHERPA_ASR_DIARIZE",
+        "SHERPA_ASR_NUM_SPEAKERS",
+        "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
+        "SHERPA_ASR_DIAR_EMBEDDING_MODEL",
+    )
+
+    def _clear_diar_env(self):
+        """Return a patch.dict context with diarization env vars removed."""
+        import os
+
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in self.DIAR_ENV_KEYS
+        }
+        return patch.dict(os.environ, env, clear=True)
+
+    # ------------------------------------------------------------ gating
+
+    def test_diarization_env_gate_values(self):
+        import os
+
+        requested = adapter._SherpaOnnxASR._diarization_requested
+        with self._clear_diar_env():
+            self.assertFalse(requested())
+            for value in ("1", "true", "YES", "on"):
+                with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": value}):
+                    self.assertTrue(requested(), value)
+            for value in ("0", "no", "", "off"):
+                with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": value}):
+                    self.assertFalse(requested(), value)
+
+    def test_diarize_kwarg_overrides_env(self):
+        import os
+
+        requested = adapter._SherpaOnnxASR._diarization_requested
+        with self._clear_diar_env():
+            self.assertFalse(requested(diarize=False))
+            with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": "1"}):
+                self.assertFalse(requested(diarize=False))
+                self.assertTrue(requested(diarize=True))
+
+    def test_env_num_speakers_values(self):
+        import os
+
+        parse = adapter._SherpaOnnxASR._env_num_speakers
+        with self._clear_diar_env():
+            self.assertIsNone(parse())
+            with patch.dict(os.environ, {"SHERPA_ASR_NUM_SPEAKERS": "3"}):
+                self.assertEqual(parse(), 3)
+            with patch.dict(os.environ, {"SHERPA_ASR_NUM_SPEAKERS": "0"}):
+                self.assertEqual(parse(), 1)
+            with patch.dict(os.environ, {"SHERPA_ASR_NUM_SPEAKERS": "abc"}):
+                self.assertIsNone(parse())
+
+    # ------------------------------------------------------- pure logic
+
+    def test_speaker_for_time_nearest_segment(self):
+        segments = [(0.0, 2.0, 0), (4.0, 6.0, 1)]
+        pick = adapter._SherpaOnnxASR._speaker_for_time
+        self.assertEqual(pick(1.0, segments), 0)
+        self.assertEqual(pick(5.0, segments), 1)
+        self.assertEqual(pick(2.5, segments), 0)
+        self.assertEqual(pick(3.0, segments), 0)  # tie keeps the first
+        self.assertEqual(pick(3.5, segments), 1)
+        self.assertEqual(pick(-1.0, segments), 0)
+
+    def test_join_tokens_rebuilds_words(self):
+        join = adapter._SherpaOnnxASR._join_tokens
+        self.assertEqual(join([" A", " pen", "cil", " best", "."]), "A pencil best.")
+        self.assertEqual(join(["<|en|>", " A", "<|pad|>", " b"]), "A b")
+        self.assertEqual(join(["\u2581A", "\u2581pencil"]), "A pencil")
+        self.assertEqual(join(["  "]), "")
+        self.assertEqual(join([]), "")
+
+    def test_build_speaker_turns_merges_consecutive_same_speaker(self):
+        segments = [(1.0, 2.0, 0), (2.5, 3.0, 0), (4.0, 5.0, 1)]
+        tokens = [" A", " b", " c", " D", " e"]
+        timestamps = [1.1, 1.4, 2.6, 4.1, 4.4]
+        turns = adapter._SherpaOnnxASR._build_speaker_turns(
+            segments, tokens, timestamps
+        )
+        self.assertEqual(
+            turns,
+            [(1.0, 3.0, 0, "A b c"), (4.0, 5.0, 1, "D e")],
+        )
+
+    def test_build_speaker_turns_punctuation_inherits_previous_speaker(self):
+        segments = [(1.0, 2.0, 0), (4.0, 5.0, 1)]
+        tokens = [" Hi", " there", ".", " Hello"]
+        # the '.' timestamp lags well past the speaker change
+        timestamps = [1.1, 1.8, 3.2, 4.1]
+        turns = adapter._SherpaOnnxASR._build_speaker_turns(
+            segments, tokens, timestamps
+        )
+        self.assertEqual(
+            turns,
+            [(1.0, 2.0, 0, "Hi there."), (4.0, 5.0, 1, "Hello")],
+        )
+
+    def test_build_speaker_turns_requires_aligned_timestamps(self):
+        build = adapter._SherpaOnnxASR._build_speaker_turns
+        self.assertEqual(build([], [" A"], [1.0]), [])
+        self.assertEqual(build([(1.0, 2.0, 0)], [" A"], []), [])
+        self.assertEqual(build([(1.0, 2.0, 0)], [" A", " b"], [1.0]), [])
+
+    def test_format_timestamp_units(self):
+        fmt = adapter._SherpaOnnxASR._format_timestamp
+        self.assertEqual(fmt(0), "00:00")
+        self.assertEqual(fmt(65), "01:05")
+        self.assertEqual(fmt(3600), "1:00:00")
+        self.assertEqual(fmt(-3), "00:00")
+
+    # -------------------------------------------------- model discovery
+
+    def test_find_diar_model_files_prefers_fp32(self):
+        import tempfile
+
+        find = adapter._SherpaOnnxASR._find_diar_model_files
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(find(tmp))
+            int8 = Path(tmp) / "model.int8.onnx"
+            int8.write_bytes(b"x")
+            self.assertEqual(find(tmp), str(int8))
+            fp32 = Path(tmp) / "model.onnx"
+            fp32.write_bytes(b"x")
+            self.assertEqual(find(tmp), str(fp32))
+        self.assertIsNone(find("Z:/definitely/missing/dir"))
+
+    def test_find_diar_embedding_file_prefers_exact_name(self):
+        import tempfile
+
+        find = adapter._SherpaOnnxASR._find_diar_embedding_file
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(find(tmp))
+            other = Path(tmp) / "wespeaker_en_voxceleb_CAM++.onnx"
+            other.write_bytes(b"x")
+            self.assertEqual(find(tmp), str(other))
+            exact = Path(tmp) / adapter.SHERPA_DIAR_EMBEDDING_FILE
+            exact.write_bytes(b"x")
+            self.assertEqual(find(tmp), str(exact))
+        self.assertIsNone(find("Z:/definitely/missing/dir"))
+
+    @patch.object(
+        adapter._SherpaOnnxASR,
+        "_find_diar_model_files",
+        return_value=None,
+    )
+    @patch.object(
+        adapter._SherpaOnnxASR,
+        "_find_diar_embedding_file",
+        return_value=None,
+    )
+    def test_download_diar_models_requires_huggingface_hub(
+        self, _mock_find_emb, _mock_find_seg
+    ):
+        asr = adapter._SherpaOnnxASR()
+        with patch.dict(sys.modules, {"huggingface_hub": None}):
+            with self.assertRaises(ImportError) as ctx:
+                asr._download_diar_models()
+        self.assertIn("huggingface-hub is not installed", str(ctx.exception))
+
+    # ------------------------------------------------------- resampling
+
+    def test_resample_for_diarization_passthrough_at_16k(self):
+        asr = adapter._SherpaOnnxASR()
+        samples = [0.1] * 16
+        out, rate = asr._resample_for_diarization("unused.wav", samples, 16000)
+        self.assertEqual(rate, 16000)
+        self.assertEqual(out, samples)
+
+    @patch.object(
+        adapter._SherpaOnnxASR,
+        "_convert_to_wav",
+        return_value=False,
+    )
+    def test_resample_for_diarization_numpy_fallback(self, _mock_convert):
+        asr = adapter._SherpaOnnxASR()
+        samples = [0.25] * 8000  # one second at 8kHz
+        out, rate = asr._resample_for_diarization("unused.wav", samples, 8000)
+        self.assertEqual(rate, 16000)
+        self.assertEqual(len(out), 16000)
+
+    # ------------------------------------------------------ diarizer use
+
+    def _fake_sherpa_module(self):
+        import types
+
+        module = types.ModuleType("sherpa_onnx")
+        module.OfflineSpeakerSegmentationPyannoteModelConfig = Mock(
+            name="PyannoteModelConfig"
+        )
+        module.OfflineSpeakerSegmentationModelConfig = Mock(
+            name="SegmentationModelConfig"
+        )
+        module.OfflineSpeakerDiarizationConfig = Mock(name="DiarizationConfig")
+        module.SpeakerEmbeddingExtractorConfig = Mock(name="EmbeddingConfig")
+        module.FastClusteringConfig = Mock(name="FastClusteringConfig")
+        module.OfflineSpeakerDiarization = Mock(name="OfflineSpeakerDiarization")
+        return module
+
+    def test_get_diarizer_builds_once_and_reconfigures(self):
+        fake = self._fake_sherpa_module()
+        asr = adapter._SherpaOnnxASR()
+        with self._clear_diar_env(), patch.dict(
+            sys.modules, {"sherpa_onnx": fake}
+        ), patch.object(
+            adapter._SherpaOnnxASR,
+            "_resolve_diar_model_files",
+            return_value=("seg.onnx", "emb.onnx"),
+        ):
+            first = asr._get_diarizer(num_speakers=3)
+            fake.OfflineSpeakerDiarization.assert_called_once()
+            kwargs = fake.FastClusteringConfig.call_args.kwargs
+            self.assertEqual(kwargs.get("num_clusters"), 3)
+            self.assertEqual(kwargs.get("threshold"), 0.5)
+            second = asr._get_diarizer(num_speakers=3)
+            self.assertIs(first, second)
+            fake.OfflineSpeakerDiarization.assert_called_once()  # cached
+            asr._get_diarizer()  # auto mode rebuilds the config
+            self.assertEqual(
+                fake.FastClusteringConfig.call_args.kwargs.get(
+                    "num_clusters"
+                ),
+                -1,
+            )
+            first.set_config.assert_called_once()
+
+    # ----------------------------------------------------- transcribe io
+
+    @patch.object(adapter._SherpaOnnxASR, "_diarize_segments")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    def test_diarization_disabled_by_default(
+        self, mock_load, mock_get_model, mock_diar_segments
+    ):
+        with self._clear_diar_env():
+            asr = adapter._SherpaOnnxASR()
+            mock_load.return_value = ([0.0] * 16, 16000)
+            mock_get_model.return_value = _FakeRecognizer(text="Hello there")
+            out = asr._transcribe_file("dummy.wav")
+            self.assertEqual(out, "### Audio Transcript:\nHello there")
+            mock_diar_segments.assert_not_called()
+
+    @patch.object(adapter._SherpaOnnxASR, "_diarize_segments")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    def test_diarized_transcript_format(
+        self, mock_load, mock_get_model, mock_diar_segments
+    ):
+        with self._clear_diar_env():
+            asr = adapter._SherpaOnnxASR()
+            mock_load.return_value = ([0.0] * 16, 16000)
+            mock_get_model.return_value = _FakeRecognizer(
+                text="Hi there. Hello",
+                tokens=[" Hi", " there", ".", " Hello"],
+                timestamps=[1.1, 1.8, 3.2, 4.1],
+            )
+            mock_diar_segments.return_value = [(1.0, 2.0, 0), (4.0, 5.0, 1)]
+            out = asr._transcribe_file("dummy.wav", diarize=True)
+            self.assertEqual(
+                out,
+                "### Audio Transcript (diarized):\n"
+                "[00:01 - 00:02] SPEAKER_0: Hi there.\n"
+                "[00:04 - 00:05] SPEAKER_1: Hello",
+            )
+
+    @patch.object(adapter._SherpaOnnxASR, "_diarize_segments")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    def test_diarization_failure_keeps_transcript(
+        self, mock_load, mock_get_model, mock_diar_segments
+    ):
+        with self._clear_diar_env():
+            asr = adapter._SherpaOnnxASR()
+            mock_load.return_value = ([0.0] * 16, 16000)
+            mock_get_model.return_value = _FakeRecognizer(text="Hi there.")
+            mock_diar_segments.side_effect = RuntimeError("boom")
+            out = asr._transcribe_file("dummy.wav", diarize=True)
+            self.assertTrue(out.startswith("### Audio Transcript:\nHi there."))
+            self.assertIn("[Speaker diarization failed: boom]", out)
+
+    @patch.object(adapter._SherpaOnnxASR, "_diarize_segments")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    def test_diarized_falls_back_to_timeline_without_timestamps(
+        self, mock_load, mock_get_model, mock_diar_segments
+    ):
+        with self._clear_diar_env():
+            asr = adapter._SherpaOnnxASR()
+            mock_load.return_value = ([0.0] * 16, 16000)
+            # No token timestamps available (e.g. non-TDT model)
+            mock_get_model.return_value = _FakeRecognizer(text="Hi there.")
+            mock_diar_segments.return_value = [(1.0, 2.0, 0), (4.0, 5.0, 1)]
+            out = asr._transcribe_file("dummy.wav", diarize=True)
+            self.assertIn("### Audio Transcript:\nHi there.", out)
+            self.assertIn("Speaker timeline:", out)
+            self.assertIn("[00:01 - 00:02] SPEAKER_0", out)
+            self.assertIn("[00:04 - 00:05] SPEAKER_1", out)
+
+    @patch.object(adapter._SherpaOnnxASR, "_diarize_segments")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    def test_no_speech_detected_skips_diarization(
+        self, mock_load, mock_get_model, mock_diar_segments
+    ):
+        with self._clear_diar_env():
+            asr = adapter._SherpaOnnxASR()
+            mock_load.return_value = ([0.0] * 16, 16000)
+            mock_get_model.return_value = _FakeRecognizer(text="")
+            out = asr._transcribe_file("dummy.wav", diarize=True)
+            self.assertEqual(out, "[No speech detected]")
+            mock_diar_segments.assert_not_called()
+
+    # ------------------------------------------------------- live check
+
+    @unittest.skipIf(
+        not _LIVE_DIAR_READY,
+        "diarization models or 2-speaker test wav are not downloaded",
+    )
+    def test_live_diarization_with_bundled_models(self):
+        """End-to-end diarized transcription of a real 2-speaker wav."""
+        import os
+
+        asr = adapter._SherpaOnnxASR()
+        wav = (
+            Path(__file__).resolve().parents[1]
+            / ".tmp"
+            / "1-two-speakers-en.wav"
+        )
+        with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": "1"}):
+            with open(wav, "rb") as f:
+                result = asr.transcribe(
+                    io.BytesIO(f.read()),
+                    mimetype="audio/wav",
+                    extension=".wav",
+                )
+        self.assertIn("### Audio Transcript (diarized):", result)
+        self.assertIn("SPEAKER_0:", result)
+        self.assertIn("SPEAKER_1:", result)
 class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
     """Tests that _convert_with_xberg routes YouTube/Dailymotion URLs."""
 

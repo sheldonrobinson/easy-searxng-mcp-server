@@ -323,6 +323,50 @@ uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server
 
 Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running the int8 ONNX export of [NVIDIA Parakeet TDT 0.6b](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8) for high-performance automatic speech recognition (ASR) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model (~670MB, versus ~2.4GB for the previous NeMo backend) is resolved in order: (1) a locally bundled/cached directory via `SHERPA_ASR_MODEL_DIR` (legacy `NEMO_ASR_MODEL_DIR` is still honored), (2) the bundled `models/models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. The model auto-detects English, German, Spanish, and French, and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
 
+#### Speaker diarization
+
+Transcription can additionally label **who spoke when** (speaker
+diarization). It is opt-in because it adds a one-time ~46MB model
+download and extra processing per file:
+
+```bash
+# Enable diarization for every transcription
+set SHERPA_ASR_DIARIZE=1        # Linux/macOS: export SHERPA_ASR_DIARIZE=1
+
+# Optionally force the number of speakers (default: auto-detect)
+set SHERPA_ASR_NUM_SPEAKERS=2
+```
+
+Diarization combines the [pyannote segmentation 3.0 ONNX export]
+(https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0)
+(speech regions) with the 3D-Speaker ERes2Net embedding model from the
+[sherpa-onnx speaker embedding collection]
+(https://huggingface.co/csukuangfj/speaker-embedding-models) (per-region
+speaker vectors, clustered with sherpa-onnx FastClustering). Both are
+resolved in order: (1) exact file paths via `SHERPA_ASR_DIAR_SEGMENTATION_MODEL`
+and `SHERPA_ASR_DIAR_EMBEDDING_MODEL`, (2) directory overrides via
+`SHERPA_ASR_DIAR_SEGMENTATION_DIR` / `SHERPA_ASR_DIAR_EMBEDDING_DIR`,
+(3) the bundled `models/models--csukuangfj--...` directories, which the
+post-install script downloads or which download on first use at runtime.
+
+When enabled, transcripts are rendered as speaker turns using the ASR
+model's token-level timestamps:
+
+```text
+### Audio Transcript (diarized):
+[00:02 - 00:06] SPEAKER_0: A pencil with black lead writes best. The lamp shone with a steady green flame.
+[00:09 - 00:15] SPEAKER_1: Clothes and lodging are free to new men. The glow deepened in the eyes of the sweet girl.
+```
+
+If the ASR result carries no token timestamps, the output falls back to
+the plain transcript followed by a `Speaker timeline:` section with the
+detected speech regions, so diarization never loses the transcript text.
+Diarization also applies to YouTube/Dailymotion fallback transcription
+and works with audio or video input; input at a non-16kHz sample rate is
+resampled (ffmpeg when available, linear interpolation otherwise) because
+the diarization pipeline, unlike the ASR model, does not resample
+internally.
+
 ### YouTube and Dailymotion video transcription
 
 When crawling a search result whose URL points to a YouTube or Dailymotion video, the server retrieves the video transcript instead of the page HTML. YouTube transcripts are fetched with [youtube-transcript-api](https://pypi.org/project/youtube-transcript-api/) (no API key or headless browser required), falling back to downloading the audio with [yt-dlp](https://pypi.org/project/yt-dlp/) and transcribing it with sherpa-onnx ASR. Dailymotion transcripts use [dailymotionx](https://pypi.org/project/dailymotionx/) where available, with dailymotionx + sherpa-onnx ASR fallback.
@@ -346,7 +390,7 @@ Supported Dailymotion URL forms: `dailymotion.com/video/ID`, `dai.ly/ID`.
 - `trafilatura` - Main-text extraction from crawled HTML
 - `beautifulsoup4` - Final fallback for HTML extraction
 - `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)
-- `sherpa-onnx` (optional) - ONNX speech recognition (NVIDIA Parakeet TDT) for audio/video transcription
+- `sherpa-onnx` (optional) - ONNX speech recognition (NVIDIA Parakeet TDT) for audio/video transcription, plus speaker diarization when `SHERPA_ASR_DIARIZE=1`
 - `moviepy` (optional) - Video audio track extraction for video transcription
 - `youtube-transcript-api` (optional) - YouTube transcript retrieval without an API key
 - `yt-dlp` (optional) - Audio/video downloader used as YouTube/Dailymotion fallback
