@@ -30,49 +30,35 @@ except ImportError:
     xberg_extract = None
     ExtractionConfig = None
 
-# NeMo Speech ASR is imported lazily (inside _NemoSpeechASR._get_model) so
-# that importing this module never pulls in the heavy nemo/torch stack.
-# This prevents startup crashes when nemo-toolkit is installed (via the
-# all-formats / audio-transcription extras) but torch is incompatible.
-ASRModel = None
+# sherpa-onnx ASR is imported lazily (inside _SherpaOnnxASR._get_model) so
+# that importing this module never pulls in the onnxruntime stack at module
+# load time. The transcriber runs the int8 ONNX export of NVIDIA Parakeet
+# TDT 0.6b (csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8,
+# ~670MB) instead of the NeMo toolkit backend, which required torch and a
+# ~2.4GB model.
+SHERPA_ASR_MODEL_REPO = (
+    "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
+)
+SHERPA_ASR_MODEL_FILES = (
+    "encoder.int8.onnx",
+    "encoder.int8.weights",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+)
 
 
-def _patch_torch_jit_shims() -> None:
-    """Install passthrough shims for torch.jit decorators removed in torch >= 2.16.
+def _sherpa_available() -> bool:
+    """Cheap sherpa-onnx availability check without importing it.
 
-    NeMo applies ``@torch.jit.script`` at module import time. Torch 2.16
-    (CPU wheels) removed ``torch.jit.script``, so importing NeMo fails with
-    ``AttributeError: module 'torch.jit' has no attribute 'script'``. The
-    decorators only matter for TorchScript export; replacing them with
-    identity passthrough keeps NeMo functional in eager-mode inference.
-    """
-    import torch.jit
-
-    def _passthrough(obj=None, *args, **kwargs):
-        if obj is None:
-            def _decorator(fn):
-                return fn
-
-            return _decorator
-
-        return obj
-
-    for name in ("script", "ignore", "unused", "export"):
-        if not hasattr(torch.jit, name):
-            setattr(torch.jit, name, _passthrough)
-
-
-def _nemo_available() -> bool:
-    """Cheap NeMo availability check without executing module code.
-
-    ``importlib.util.find_spec('nemo')`` only imports ``nemo/__init__``
-    (light), not the heavy ASR stack, so it is safe to use for gating
-    fallback paths.
+    ``importlib.util.find_spec('sherpa_onnx')`` only locates the package,
+    it does not execute it, so it is safe to use for gating fallback
+    paths.
     """
     import importlib.util
 
     try:
-        return importlib.util.find_spec("nemo") is not None
+        return importlib.util.find_spec("sherpa_onnx") is not None
     except (ImportError, ValueError):
         return False
 
@@ -185,8 +171,13 @@ def get_tavily_config(
 
 
 
-class _NemoSpeechASR:
-    """Audio/video transcription using NVIDIA NeMo Speech ASR.
+class _SherpaOnnxASR:
+    """Audio/video transcription using sherpa-onnx with NVIDIA Parakeet.
+
+    Runs the int8 ONNX export of Parakeet TDT 0.6b (repo
+    ``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8``, ~670MB)
+    fully offline through sherpa-onnx/onnxruntime. Replaces the previous
+    NeMo toolkit backend, which required torch and a ~2.4GB model.
 
     Video files are processed by extracting the audio track with MoviePy
     before transcription.
@@ -198,7 +189,7 @@ class _NemoSpeechASR:
         "..",
         "..",
         "models",
-        "models--nvidia--parakeet-ctc-0.6b-en",
+        "models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
     )
 
     ACCEPTED_FILE_EXTENSIONS = [
@@ -220,48 +211,96 @@ class _NemoSpeechASR:
 
     def __init__(self):
         self._model = None
-        self._model_name = os.getenv("NEMO_ASR_MODEL", "nvidia/parakeet-ctc-0.6b-en")
-        self._model_dir = os.getenv("NEMO_ASR_MODEL_DIR", self.BUNDLED_MODEL_DIR)
+        configured_dir = (
+            os.getenv("SHERPA_ASR_MODEL_DIR")
+            or os.getenv("NEMO_ASR_MODEL_DIR")  # legacy alias
+        )
+        self._model_dir = configured_dir or self.BUNDLED_MODEL_DIR
+
+    @classmethod
+    def _find_model_files(cls, model_dir):
+        """Locate encoder/decoder/joiner/tokens files under ``model_dir``.
+
+        Returns a dict with keys ``encoder``, ``decoder``, ``joiner``,
+        ``tokens``, or ``None`` when the directory does not hold a
+        complete model. Globs keep this working for int8 and fp32 exports
+        (e.g. ``encoder.fp32.onnx``); onnxruntime picks up external
+        weights (``encoder.int8.weights``) automatically when they sit
+        next to the encoder file.
+        """
+        directory = Path(model_dir)
+        if not directory.is_dir():
+            return None
+
+        def _first(pattern):
+            matches = sorted(directory.glob(pattern))
+            return str(matches[0]) if matches else None
+
+        files = {
+            "encoder": _first("encoder*.onnx"),
+            "decoder": _first("decoder*.onnx"),
+            "joiner": _first("joiner*.onnx"),
+            "tokens": _first("tokens.txt"),
+        }
+        if all(files.values()):
+            return files
+        return None
 
     def _get_model(self):
         if self._model is None:
-            # Import NeMo lazily to avoid pulling in torch at module load
-            # time. This prevents startup crashes when nemo-toolkit is
-            # installed (via the all-formats / audio-transcription extras)
-            # but torch is incompatible (e.g. torch.jit.script missing).
-            global ASRModel
-            if ASRModel is None:
-                # Patch torch.jit BEFORE importing NeMo: torch >= 2.16
-                # removed torch.jit.script, which NeMo decorates with at
-                # module import time.
-                _patch_torch_jit_shims()
-                try:
-                    from nemo.collections.asr.models import ASRModel as _ASRModel
-                except Exception as exc:  # pylint: disable=broad-except
-                    # nemo-toolkit missing, torch incompatibility, etc.
-                    raise ImportError(
-                        "NeMo Speech ASR is unavailable: failed to import "
-                        "nemo.collections.asr ({exc}). Install the "
-                        "audio-transcription extra (all-formats)."
-                    ) from exc
-                else:
-                    ASRModel = _ASRModel
-            # Try bundled model first, fallback to Hugging Face hub.
-            # The bundled dir uses the HF cache layout
-            # (models--nvidia--parakeet-ctc-0.6b-en) and may contain a
-            # .nemo artifact under snapshots/; restore_from handles a
-            # local file while from_pretrained expects a repo id.
-            model_path = self._model_name
-            if os.path.isdir(self._model_dir):
-                nemo_files = sorted(str(p) for p in Path(self._model_dir).rglob("*.nemo"))
-                if nemo_files:
-                    model_path = nemo_files[0]
+            # Import sherpa-onnx lazily so importing this module never
+            # pulls in the onnxruntime stack at module load time.
+            import sherpa_onnx
 
-            if os.path.isfile(model_path):
-                self._model = ASRModel.restore_from(restore_path=model_path)
-            else:
-                self._model = ASRModel.from_pretrained(model_name=model_path)
+            files = self._find_model_files(self._model_dir)
+            if files is None:
+                files = self._download_model_files()
+            self._model = sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=files["encoder"],
+                decoder=files["decoder"],
+                joiner=files["joiner"],
+                tokens=files["tokens"],
+                model_type="nemo_transducer",
+            )
         return self._model
+
+    def _download_model_files(self):
+        """Download the ASR model files into the model directory.
+
+        Covers installs where the post-install download did not run (or
+        targeted a different directory). Raises an actionable error when
+        the ``huggingface-hub`` package is unavailable.
+        """
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError as exc:
+            raise ImportError(
+                "sherpa-onnx ASR model not found under "
+                f"{self._model_dir} and huggingface-hub is not installed. "
+                "Install the audio-transcription extra (all-formats), or "
+                "download the model manually from "
+                f"https://huggingface.co/{SHERPA_ASR_MODEL_REPO} into "
+                f"{self._model_dir}."
+            ) from exc
+
+        print(
+            f"[asr] Downloading {SHERPA_ASR_MODEL_REPO} (~670MB) "
+            f"into {self._model_dir} ...",
+            flush=True,
+        )
+        os.makedirs(self._model_dir, exist_ok=True)
+        snapshot_download(
+            repo_id=SHERPA_ASR_MODEL_REPO,
+            local_dir=self._model_dir,
+            allow_patterns=list(SHERPA_ASR_MODEL_FILES),
+        )
+        files = self._find_model_files(self._model_dir)
+        if files is None:
+            raise RuntimeError(
+                "ASR model download finished but the expected files are "
+                f"still missing under {self._model_dir}"
+            )
+        return files
 
     def accepts(self, file_stream, stream_info, **kwargs):
         mimetype = (stream_info.mimetype or "").lower()
@@ -280,11 +319,10 @@ class _NemoSpeechASR:
         """Extract a 16kHz mono WAV track from a video file.
 
         Primary path uses the ffmpeg binary bundled with imageio-ffmpeg
-        (already a dependency of moviepy) with ``-ac 1`` so NeMo always
-        receives the ``(batch, time)`` mono input it expects; MoviePy's
-        writer can emit stereo, which NeMo rejects with an input shape
-        mismatch. Falls back to MoviePy extraction plus a stdlib
-        downmix when the ffmpeg binary is unavailable.
+        (already a dependency of moviepy) with ``-ac 1`` so the ASR model
+        always receives mono input; MoviePy's writer can emit stereo.
+        Falls back to MoviePy extraction plus a stdlib downmix when the
+        ffmpeg binary is unavailable.
         """
         import tempfile
 
@@ -308,7 +346,7 @@ class _NemoSpeechASR:
                 os.unlink(tmp_video)
 
     def _extract_audio_with_moviepy(self, video_path: str, audio_path: str) -> str:
-        """MoviePy fallback extraction; downmixes to mono for NeMo."""
+        """MoviePy fallback extraction; downmixes to mono for the ASR model."""
         # moviepy 2.x removed the moviepy.editor module; 1.x used it.
         try:
             from moviepy import VideoFileClip  # moviepy >= 2.0
@@ -331,7 +369,7 @@ class _NemoSpeechASR:
             video.audio.write_audiofile(
                 audio_path,
                 codec="pcm_s16le",
-                fps=16000,  # NeMo ASR works well with 16kHz audio
+                fps=16000,  # ASR models work well with 16kHz audio
                 logger=None,
             )
         finally:
@@ -343,8 +381,8 @@ class _NemoSpeechASR:
     def _downmix_wav_to_mono(audio_path: str) -> str:
         """Downmix a multi-channel PCM WAV to mono in place (stdlib only).
 
-        NeMo's CTC models require ``(batch, time)`` mono input; a stereo
-        WAV raises an input shape mismatch. Mono WAVs pass through.
+        The ASR pipeline consumes mono audio; a stereo WAV is averaged
+        into a single channel. Mono WAVs pass through unchanged.
         """
         import array
         import wave
@@ -374,51 +412,33 @@ class _NemoSpeechASR:
         return audio_path
 
     @staticmethod
-    def _transcript_text(transcripts) -> str:
-        """Join NeMo transcripts regardless of their return type.
+    def _load_audio_samples(path: str):
+        """Read an audio file as mono float32 samples via soundfile.
 
-        With ``return_hypotheses=False`` NeMo returns plain strings; with
-        ``True`` it returns Hypothesis objects exposing ``.text``. Handle
-        both so the transcript never crashes on attribute access.
+        sherpa-onnx consumes ``(samples, sample_rate)``; stereo input is
+        downmixed to mono by averaging the channels. sherpa-onnx resamples
+        to the model's 16kHz internally, so the source rate is passed
+        through unchanged.
         """
-        parts = []
-        for entry in transcripts or []:
-            if isinstance(entry, str):
-                text = entry
-            else:
-                text = getattr(entry, "text", "") or ""
-            if text.strip():
-                parts.append(text.strip())
-        return " ".join(parts)
-
-    @staticmethod
-    def _call_model_transcribe(model, audio_input, language=None):
-        """Call ``model.transcribe`` with only kwargs the signature accepts.
-
-        CTC models (e.g. parakeet-ctc-0.6b-en) do not accept a ``language``
-        kwarg; passing one raises TypeError on every call. Introspect the
-        signature and pass only supported options.
-        """
-        import inspect
-
         try:
-            params = inspect.signature(model.transcribe).parameters
-        except (TypeError, ValueError):
-            params = {}
-        call_kwargs = {"batch_size": 1, "return_hypotheses": False}
-        if "verbose" in params:
-            call_kwargs["verbose"] = False
-        if language and "language" in params:
-            call_kwargs["language"] = language
-        return model.transcribe(audio_input, **call_kwargs)
+            import soundfile as sf
+        except ImportError as exc:
+            raise ImportError(
+                "soundfile is not installed. Install the "
+                "audio-transcription extra (all-formats) to read audio "
+                "files."
+            ) from exc
+
+        data, sample_rate = sf.read(path, dtype="float32", always_2d=True)
+        return data.mean(axis=1), sample_rate
 
     @staticmethod
     def _convert_to_wav(src: str, dst: str) -> bool:
         """Convert an audio/video file to 16kHz mono WAV via ffmpeg.
 
-        NeMo loads audio through soundfile, which cannot read containers
-        like m4a/aac. yt-dlp downloads often use them, so convert with
-        the ffmpeg binary bundled by imageio-ffmpeg when available.
+        soundfile cannot read containers like m4a/aac; yt-dlp downloads
+        often use them, so convert with the ffmpeg binary bundled by
+        imageio-ffmpeg when available.
         """
         import subprocess
 
@@ -454,28 +474,28 @@ class _NemoSpeechASR:
         return os.path.exists(dst) and os.path.getsize(dst) > 0
 
     def _transcribe_file(self, path: str, prefix: str = "Audio", language=None) -> str:
-        """Transcribe an audio file on disk and format the transcript."""
-        if path.lower().endswith(".wav"):
-            # NeMo requires mono input; downmix stereo WAVs in place.
-            # Best effort only: unreadable files surface NeMo's own error.
-            try:
-                self._downmix_wav_to_mono(path)
-            except Exception:  # pylint: disable=broad-except
-                pass
+        """Transcribe an audio file on disk and format the transcript.
+
+        ``language`` is accepted for call compatibility and ignored: the
+        Parakeet TDT redux model auto-detects its languages (English,
+        German, Spanish, French).
+        """
+        samples, sample_rate = self._load_audio_samples(path)
         model = self._get_model()
-        transcripts = self._call_model_transcribe(model, [path], language=language)
-        text = self._transcript_text(transcripts)
+        stream = model.create_stream()
+        stream.accept_waveform(sample_rate, samples)
+        model.decode_stream(stream)
+        text = (stream.result.text or "").strip()
         return f"### {prefix} Transcript:\n{text}" if text else "[No speech detected]"
 
     def transcribe(self, file_stream, **kwargs):
-        """Transcribe audio/video bytes/stream to text using NeMo Speech ASR.
+        """Transcribe audio/video bytes/stream to text with sherpa-onnx.
 
         Video files (MP4, AVI, MOV, MKV, WebM) have their audio track
         extracted with MoviePy before transcription. Audio bytes are
-        written to a temporary file first because NeMo's ``transcribe``
-        accepts file paths or arrays, not file-like objects. Non-WAV
-        containers (m4a, webm audio, ...) are converted to 16kHz WAV via
-        ffmpeg when available.
+        written to a temporary file first because soundfile reads file
+        paths, not file-like objects. Non-WAV containers (m4a, webm
+        audio, ...) are converted to 16kHz WAV via ffmpeg when available.
         """
         try:
             mimetype = (kwargs.get("mimetype") or "").lower()
@@ -499,7 +519,7 @@ class _NemoSpeechASR:
                     if os.path.exists(audio_path):
                         os.unlink(audio_path)
 
-            # NeMo needs a real file path: write the stream to a temp file
+            # soundfile needs a real file path: write the stream to a temp file
             # using the declared extension.
             suffix = extension or ".wav"
             if not suffix.startswith("."):
@@ -531,7 +551,7 @@ class _NemoSpeechASR:
 class _YouTubeTranscript:
     """Retrieve YouTube video transcripts using youtube-transcript-api.
 
-    Falls back to yt-dlp audio download + NeMo Speech ASR when transcript
+    Falls back to yt-dlp audio download + sherpa-onnx ASR when transcript
     extraction fails. No API key or headless browser required.
     """
 
@@ -583,7 +603,7 @@ class _YouTubeTranscript:
         """Fetch transcript for a YouTube video.
 
         Tries youtube-transcript-api first, then falls back to yt-dlp
-        audio download + NeMo Speech ASR.
+        audio download + sherpa-onnx ASR.
         """
         video_id = self.extract_video_id(url)
         if not video_id:
@@ -606,12 +626,10 @@ class _YouTubeTranscript:
                 # Fall through to yt-dlp + ASR
                 pass
 
-        # Fallback: download audio with yt-dlp and transcribe with NeMo ASR.
-        # NOTE: the global ASRModel is only populated after the first
-        # lazy import inside _NemoSpeechASR._get_model(), so checking it
-        # here silently disabled the fallback forever. Use the cheap
-        # availability probe instead.
-        if yt_dlp is not None and _nemo_available():
+        # Fallback: download audio with yt-dlp and transcribe with ASR.
+        # The availability probe only locates the package without
+        # importing its heavy runtime.
+        if yt_dlp is not None and _sherpa_available():
             try:
                 return self._transcribe_via_yt_dlp(url, language)
             except Exception as exc:  # pylint: disable=broad-except
@@ -622,7 +640,7 @@ class _YouTubeTranscript:
     def _transcribe_via_yt_dlp(
         self, url: str, language: Optional[str] = None
     ) -> str:
-        """Download YouTube audio with yt-dlp and transcribe with NeMo ASR."""
+        """Download YouTube audio with yt-dlp and transcribe with ASR."""
         import shutil
         import tempfile
 
@@ -661,7 +679,7 @@ class _YouTubeTranscript:
                 audio_path = files[0] if files else expected_path
 
             extension = os.path.splitext(audio_path)[1] or ".wav"
-            asr = _NemoSpeechASR()
+            asr = _SherpaOnnxASR()
             with open(audio_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
@@ -677,7 +695,7 @@ class _YouTubeTranscript:
 class _DailymotionTranscript:
     """Retrieve Dailymotion video transcripts using the dailymotion SDK.
 
-    Falls back to yt-dlp audio download + NeMo Speech ASR.
+    Falls back to dailymotionx download + sherpa-onnx ASR.
     """
 
     DAILYMOTION_DOMAINS = {
@@ -720,7 +738,7 @@ class _DailymotionTranscript:
         """Fetch transcript for a Dailymotion video.
 
         Tries dailymotionx first, then falls back to dailymotionx
-        audio download + NeMo Speech ASR.
+        download + sherpa-onnx ASR.
         """
         video_id = self.extract_video_id(url)
         if not video_id:
@@ -729,8 +747,8 @@ class _DailymotionTranscript:
         language = language if language and language.lower() != "auto" else None
         video_title = self._fetch_title(video_id)
 
-        # Fallback: download audio/video with dailymotionx and transcribe with NeMo ASR
-        if dailymotionx is not None and _nemo_available():
+        # Fallback: download audio/video with dailymotionx and transcribe with ASR
+        if dailymotionx is not None and _sherpa_available():
             try:
                 text = self._transcribe_via_dailymotionx(url, language)
                 if video_title:
@@ -760,7 +778,7 @@ class _DailymotionTranscript:
     def _transcribe_via_dailymotionx(
         self, url: str, language: Optional[str] = None
     ) -> str:
-        """Download Dailymotion video with dailymotionx and transcribe with NeMo ASR."""
+        """Download Dailymotion video with dailymotionx and transcribe with ASR."""
         import shutil
         import tempfile
         from pathlib import Path
@@ -778,11 +796,12 @@ class _DailymotionTranscript:
             video_path = result.output_file
 
             # The download is usually a video container (mp4); label it
-            # correctly so _NemoSpeechASR.transcribe extracts the audio
-            # track with MoviePy instead of feeding video bytes to NeMo.
+            # correctly so _SherpaOnnxASR.transcribe extracts the audio
+            # track with MoviePy instead of feeding video bytes to the
+            # ASR model.
             extension = os.path.splitext(str(video_path))[1] or ".mp4"
             mimetype = "video/mp4" if extension == ".mp4" else ""
-            asr = _NemoSpeechASR()
+            asr = _SherpaOnnxASR()
             with open(video_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
@@ -1143,9 +1162,10 @@ class TavilyAdapter:
         """Convert a fetched response body to Markdown using Xberg.
 
         YouTube and Dailymotion video URLs are transcribed via
-        youtube-transcript-api (with yt-dlp + NeMo Speech ASR fallback).
-        Audio/video file inputs are transcribed with NVIDIA NeMo Speech ASR
-        before Xberg document extraction, so spoken content is captured as text.
+        youtube-transcript-api (with yt-dlp + sherpa-onnx ASR fallback).
+        Audio/video file inputs are transcribed with sherpa-onnx Parakeet
+        ASR before Xberg document extraction, so spoken content is
+        captured as text.
         """
         # YouTube / Dailymotion video URL transcription (URL-based, ignores body).
         yt_transcript = _YouTubeTranscript()
@@ -1170,7 +1190,7 @@ class TavilyAdapter:
             media_type.startswith("audio/") or media_type.startswith("video/")
         ):
             try:
-                asr = _NemoSpeechASR()
+                asr = _SherpaOnnxASR()
                 fake_si = type(
                     "SI",
                     (),

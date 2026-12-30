@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "easy-searxng-mcp-server"
 dynamic = ["version"]
-description = "Open-source MCP server for SearXNG metasearch with VectorRAG reranking, audio transcription (NeMo Speech), and multi-format document intelligence (Xberg)"
+description = "Open-source MCP server for SearXNG metasearch with VectorRAG reranking, audio transcription (sherpa-onnx Parakeet ASR), and multi-format document intelligence (Xberg)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
@@ -71,14 +71,18 @@ xberg = [
 ]
 all-formats = [
     "xberg",
-    "nemo-toolkit[asr]",
+    "sherpa-onnx",
+    "soundfile",
+    "huggingface-hub>=0.26",
     "moviepy",
     "youtube-transcript-api",
     "yt-dlp",
     "dailymotionx; python_version >= '3.10'",
 ]
 audio-transcription = [
-    "nemo-toolkit[asr]",
+    "sherpa-onnx",
+    "soundfile",
+    "huggingface-hub>=0.26",
     "moviepy",
     "youtube-transcript-api",
     "yt-dlp",
@@ -101,7 +105,9 @@ all = [
     "transformers>=4.46,<4.47; python_version < '3.9'",
     "transformers>=4.46,<5; python_version >= '3.9'",
     "xberg",
-    "nemo-toolkit[asr]",
+    "sherpa-onnx",
+    "soundfile",
+    "huggingface-hub>=0.26",
     "moviepy",
     "youtube-transcript-api",
     "yt-dlp",

@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
-"""Post-install script to download the NeMo Speech ASR model.
+"""Post-install script to download the sherpa-onnx ASR model.
 
 This script is run after pip install when the audio-transcription extra
-is enabled. It downloads the Parakeet CTC ASR model from Hugging Face
-(nvidia/parakeet-ctc-0.6b-en) into the models/ directory so that audio
-transcription works offline.
+is enabled. It downloads the int8 ONNX export of NVIDIA Parakeet TDT 0.6b
+(csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8, ~670MB) from
+Hugging Face into the models/ directory so that audio transcription works
+offline. The previous NeMo backend downloaded a ~2.4GB model and required
+the torch stack at runtime.
 """
 
 import os
 import sys
 from pathlib import Path
 
+MODEL_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
+MODEL_FILES = (
+    "encoder.int8.onnx",
+    "encoder.int8.weights",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
+    "tokens.txt",
+)
+
 
 def main():
-    # Check if nemo-toolkit is installed (indicates audio-transcription extra)
+    # Check if sherpa-onnx is installed (indicates audio-transcription extra)
     try:
-        from nemo.collections.asr.models import ASRModel  # noqa: F401
+        import sherpa_onnx  # noqa: F401
     except ImportError:
         print(
-            "[post-install] nemo-toolkit not installed, skipping ASR model download."
+            "[post-install] sherpa-onnx not installed, skipping ASR model download."
         )
         return 0
 
@@ -28,10 +39,13 @@ def main():
     script_dir = Path(__file__).resolve().parent
     # src/common -> src -> project_root
     project_root = script_dir.parent.parent
-    model_dir = project_root / "models" / "models--nvidia--parakeet-ctc-0.6b-en"
+    model_dir = project_root / "models" / (
+        "models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
+    )
 
-    # Skip if model already exists
-    if model_dir.exists() and any(model_dir.iterdir()):
+    # Skip if the model is already complete
+    expected = [model_dir / name for name in MODEL_FILES]
+    if all(p.exists() and p.stat().st_size > 0 for p in expected):
         print(f"[post-install] ASR model already exists at {model_dir}, skipping download.")
         return 0
 
@@ -42,14 +56,15 @@ def main():
         print("[post-install] huggingface_hub not available, cannot download ASR model.")
         return 1
 
-    print(f"[post-install] Downloading ASR model from Hugging Face (nvidia/parakeet-ctc-0.6b-en)...")
-    print(f"[post-install] Target directory: {model_dir}")
+    print(f"[post-install] Downloading ASR model from Hugging Face ({MODEL_REPO})...")
+    print(f"[post-install] Target directory: {model_dir} (~670MB)")
 
     try:
+        model_dir.mkdir(parents=True, exist_ok=True)
         snapshot_download(
-            repo_id="nvidia/parakeet-ctc-0.6b-en",
+            repo_id=MODEL_REPO,
             local_dir=str(model_dir),
-            local_dir_use_symlinks=False,
+            allow_patterns=list(MODEL_FILES),
         )
         print(f"[post-install] ASR model downloaded successfully to {model_dir}")
         return 0

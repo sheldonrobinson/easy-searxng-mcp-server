@@ -15,6 +15,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import tavily.adapter as adapter  # noqa: E402
 
 
+class _FakeStream:
+    """Minimal sherpa-onnx OfflineStream stand-in."""
+
+    def __init__(self):
+        self.accepted = None
+        self.result = SimpleNamespace(text="")
+
+    def accept_waveform(self, sample_rate, samples):
+        self.accepted = (sample_rate, samples)
+
+
+class _FakeRecognizer:
+    """Minimal sherpa-onnx OfflineRecognizer stand-in."""
+
+    def __init__(self, text=""):
+        self.stream = _FakeStream()
+        self._text = text
+        self.decoded = 0
+
+    def create_stream(self):
+        return self.stream
+
+    def decode_stream(self, stream):
+        self.decoded += 1
+        stream.result = SimpleNamespace(text=self._text)
+
+
 class FakeResponse:
     def __init__(self, body, content_type, status=200):
         self.body = body
@@ -161,130 +188,136 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
         self.assertEqual(content["text"], "Arti...")
 
 
-class NemoSpeechASRTests(unittest.TestCase):
-    """Tests for the _NemoSpeechASR class, including video support."""
+class SherpaOnnxASRTests(unittest.TestCase):
+    """Tests for the _SherpaOnnxASR class, including video support."""
 
     def test_accepts_video_extensions(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type(
             "SI", (), {"mimetype": "video/mp4", "extension": ".mp4"}
         )()
         self.assertTrue(asr.accepts(None, fake_si))
 
     def test_accepts_avi_extension(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type("SI", (), {"mimetype": "", "extension": ".avi"})()
         self.assertTrue(asr.accepts(None, fake_si))
 
     def test_accepts_mov_extension(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type("SI", (), {"mimetype": "", "extension": ".mov"})()
         self.assertTrue(asr.accepts(None, fake_si))
 
     def test_accepts_mkv_extension(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type("SI", (), {"mimetype": "", "extension": ".mkv"})()
         self.assertTrue(asr.accepts(None, fake_si))
 
     def test_accepts_webm_video_mimetype(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type("SI", (), {"mimetype": "video/webm", "extension": ""})()
         self.assertTrue(asr.accepts(None, fake_si))
 
     def test_accepts_quicktime_mimetype(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type("SI", (), {"mimetype": "video/quicktime", "extension": ""})()
         self.assertTrue(asr.accepts(None, fake_si))
 
     def test_rejects_text_mimetype(self):
-        asr = adapter._NemoSpeechASR()
+        asr = adapter._SherpaOnnxASR()
         fake_si = type("SI", (), {"mimetype": "text/plain", "extension": ".txt"})()
         self.assertFalse(asr.accepts(None, fake_si))
 
-    def test_patch_torch_jit_shims_installs_missing_attributes(self):
-        """torch >= 2.16 removed torch.jit.script; the shim restores it."""
-        try:
-            import torch.jit  # noqa: F401
-        except ImportError:
-            self.skipTest("torch is not installed in this environment")
+    def test_sherpa_available_probes_without_importing(self):
+        """The availability check locates the package without executing it."""
+        self.assertTrue(adapter._sherpa_available())
 
-        adapter._patch_torch_jit_shims()
-        for name in ('script', 'ignore', 'unused', 'export'):
-            self.assertTrue(hasattr(torch.jit, name))
+        with patch("importlib.util.find_spec", return_value=None):
+            self.assertFalse(adapter._sherpa_available())
 
-        # Bare decorator and parameterized decorator forms both work
-        @torch.jit.script
-        def _bare(x):
-            return x
+    def test_find_model_files_globs_int8_layout(self):
+        """A complete model directory resolves all four entry points."""
+        import tempfile
 
-        @torch.jit.script()
-        def _parens(x):
-            return x
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in (
+                "encoder.int8.onnx",
+                "encoder.int8.weights",
+                "decoder.int8.onnx",
+                "joiner.int8.onnx",
+                "tokens.txt",
+            ):
+                Path(tmp, name).write_bytes(b"x")
 
-        self.assertEqual(_bare('a'), 'a')
-        self.assertEqual(_parens('b'), 'b')
+            files = adapter._SherpaOnnxASR._find_model_files(tmp)
 
-    def test_transcript_text_handles_strings_and_hypotheses(self):
-        """return_hypotheses=False returns strings; True returns objects."""
-        joiner = adapter._NemoSpeechASR._transcript_text
-        self.assertEqual(joiner(['one', 'two']), 'one two')
-        self.assertEqual(
-            joiner([SimpleNamespace(text='hello'), 'world']),
-            'hello world',
+        self.assertIsNotNone(files)
+        self.assertTrue(files["encoder"].endswith("encoder.int8.onnx"))
+        self.assertTrue(files["decoder"].endswith("decoder.int8.onnx"))
+        self.assertTrue(files["joiner"].endswith("joiner.int8.onnx"))
+        self.assertTrue(files["tokens"].endswith("tokens.txt"))
+
+    def test_find_model_files_returns_none_when_incomplete(self):
+        """A missing file means the model must be downloaded first."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "encoder.int8.onnx").write_bytes(b"x")
+            self.assertIsNone(adapter._SherpaOnnxASR._find_model_files(tmp))
+
+        self.assertIsNone(
+            adapter._SherpaOnnxASR._find_model_files("Z:/definitely/missing")
         )
-        self.assertEqual(joiner([None, '', '  ', 'x']), 'x')
-        self.assertEqual(joiner([]), '')
-        self.assertEqual(joiner(None), '')
 
-    def test_call_model_transcribe_drops_unsupported_kwargs(self):
-        """CTC models reject a language kwarg; it must not be passed."""
-        import inspect
+    def test_load_audio_samples_downmixes_stereo(self):
+        """Stereo PCM input is averaged into mono float32 samples."""
+        import array as array_mod
+        import os
+        import tempfile
+        import wave
 
-        def ctc_transcribe(self, audio, batch_size=4, return_hypotheses=False,
-                           verbose=True):
-            return audio
+        left = [1000, -1000, 3000, -3000]
+        right = [500, 500, -500, -500]
 
-        model = type('M', (), {'transcribe': ctc_transcribe})()
-        result = adapter._NemoSpeechASR._call_model_transcribe(
-            model, ['a.wav'], language='en'
-        )
-        self.assertEqual(result, ['a.wav'])
-        # verbose is supported by this signature, so it is passed as False
-        sig = inspect.signature(ctc_transcribe)
-        self.assertIn('verbose', sig.parameters)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "stereo.wav")
+            with wave.open(path, "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                frames = array_mod.array(
+                    "h",
+                    [v for pair in zip(left, right) for v in pair],
+                )
+                wf.writeframes(frames.tobytes())
 
-    def test_call_model_transcribe_passes_language_when_supported(self):
-        seen = {}
+            samples, rate = adapter._SherpaOnnxASR._load_audio_samples(path)
 
-        def multi_transcribe(self, audio, batch_size=4,
-                             return_hypotheses=False, language=None):
-            seen.update(language=language)
-            return audio
+        self.assertEqual(rate, 16000)
+        # soundfile normalizes int16 PCM to float32 in [-1, 1]
+        expected = [(l + r) / 2 / 32768.0 for l, r in zip(left, right)]
+        self.assertEqual(samples.shape[0], len(expected))
+        for got, want in zip(samples.tolist(), expected):
+            self.assertAlmostEqual(got, want, places=4)
 
-        model = type('M', (), {'transcribe': multi_transcribe})()
-        adapter._NemoSpeechASR._call_model_transcribe(
-            model, ['a.wav'], language='fr'
-        )
-        self.assertEqual(seen, {'language': 'fr'})
-
-    @patch.object(adapter._NemoSpeechASR, "_extract_audio_from_video")
-    @patch.object(adapter._NemoSpeechASR, "_get_model")
+    @patch.object(adapter._SherpaOnnxASR, "_extract_audio_from_video")
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
     def test_transcribe_video_extracts_audio_first(
-        self, mock_get_model, mock_extract_audio
+        self, mock_get_model, mock_load_samples, mock_extract_audio
     ):
         """Video transcription should call _extract_audio_from_video before transcribing."""
-        import tempfile
         import os
+        import tempfile
 
-        asr = adapter._NemoSpeechASR()
-        mock_get_model.return_value = mock_model = Mock()
-        mock_model.transcribe.return_value = [
-            SimpleNamespace(text="Hello from video")
-        ]
+        asr = adapter._SherpaOnnxASR()
+        fake = _FakeRecognizer(text="Hello from video")
+        mock_get_model.return_value = fake
+        samples = [0.0] * 1600
+        mock_load_samples.return_value = (samples, 16000)
 
         # Create a temp video file-like object
-        video_body = b"fake video bytes"
-        video_stream = io.BytesIO(video_body)
+        video_stream = io.BytesIO(b"fake video bytes")
 
         # Mock _extract_audio_from_video to return a temp audio path
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
@@ -300,27 +333,22 @@ class NemoSpeechASRTests(unittest.TestCase):
 
             mock_extract_audio.assert_called_once()
             mock_get_model.assert_called_once()
-            mock_model.transcribe.assert_called_once_with(
-                [audio_path],
-                batch_size=1,
-                return_hypotheses=False,
-            )
+            self.assertEqual(fake.stream.accepted, (16000, samples))
             self.assertEqual(result, "### Video Transcript:\nHello from video")
         finally:
             if os.path.exists(audio_path):
                 os.unlink(audio_path)
 
-    @patch.object(adapter._NemoSpeechASR, "_get_model")
-    def test_transcribe_audio_still_works(self, mock_get_model):
+    @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
+    @patch.object(adapter._SherpaOnnxASR, "_get_model")
+    def test_transcribe_audio_still_works(self, mock_get_model, mock_load_samples):
         """Plain audio transcription should not call video extraction."""
-        asr = adapter._NemoSpeechASR()
-        mock_get_model.return_value = mock_model = Mock()
-        mock_model.transcribe.return_value = [
-            SimpleNamespace(text="Hello from audio")
-        ]
+        asr = adapter._SherpaOnnxASR()
+        fake = _FakeRecognizer(text="Hello from audio")
+        mock_get_model.return_value = fake
+        mock_load_samples.return_value = ([0.0] * 1600, 16000)
 
-        audio_body = b"fake audio bytes"
-        audio_stream = io.BytesIO(audio_body)
+        audio_stream = io.BytesIO(b"fake audio bytes")
 
         result = asr.transcribe(
             audio_stream,
@@ -329,17 +357,58 @@ class NemoSpeechASRTests(unittest.TestCase):
         )
 
         mock_get_model.assert_called_once()
-        # The stream is written to a temp .wav file because NeMo's
-        # transcribe() accepts file paths, not file-like objects.
-        mock_model.transcribe.assert_called_once()
-        call_args = mock_model.transcribe.call_args
-        transcribed_path = call_args.args[0][0]
+        # The stream is written to a temp .wav file because soundfile
+        # reads file paths, not file-like objects.
+        transcribed_path = mock_load_samples.call_args.args[0]
         self.assertTrue(str(transcribed_path).endswith('.wav'))
-        self.assertEqual(
-            call_args.kwargs,
-            {'batch_size': 1, 'return_hypotheses': False},
-        )
         self.assertEqual(result, "### Audio Transcript:\nHello from audio")
+
+    @unittest.skipIf(
+        adapter._SherpaOnnxASR._find_model_files(
+            adapter._SherpaOnnxASR().BUNDLED_MODEL_DIR
+        ) is None,
+        "sherpa-onnx ASR model is not downloaded",
+    )
+    def test_live_transcription_with_bundled_model(self):
+        """End-to-end transcription through the real recognizer."""
+        import array as array_mod
+        import math
+        import os
+        import tempfile
+        import wave
+
+        asr = adapter._SherpaOnnxASR()
+        sample_rate = 16000
+        # One second of 440Hz sine (a tone, not speech: either result is OK)
+        samples = array_mod.array(
+            "h",
+            [
+                int(12000 * math.sin(2 * math.pi * 440 * i / sample_rate))
+                for i in range(sample_rate)
+            ],
+        )
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            path = tmp.name
+        try:
+            with wave.open(path, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(samples.tobytes())
+            with open(path, "rb") as f:
+                result = asr.transcribe(
+                    io.BytesIO(f.read()),
+                    mimetype="audio/wav",
+                    extension=".wav",
+                )
+        finally:
+            os.unlink(path)
+
+        self.assertTrue(
+            result.startswith("### Audio Transcript:")
+            or result == "[No speech detected]",
+            f"unexpected transcription result: {result!r}",
+        )
 
 
 class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
@@ -489,7 +558,7 @@ class YouTubeTranscriptTests(unittest.TestCase):
     def test_get_transcript_falls_back_to_yt_dlp(self):
         with patch.object(adapter, "YouTubeTranscriptApi") as mock_api, \
              patch.object(adapter, "yt_dlp", Mock()), \
-             patch.object(adapter, "_nemo_available", return_value=True), \
+             patch.object(adapter, "_sherpa_available", return_value=True), \
              patch.object(adapter._YouTubeTranscript, "_transcribe_via_yt_dlp") as mock_transcribe:
             mock_api.get_transcript.side_effect = Exception("no transcript")
             mock_transcribe.return_value = "### YouTube Transcript:\nFallback audio"
@@ -545,7 +614,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
     def test_get_transcript_falls_back_to_dailymotionx(self):
         with patch.object(adapter, "dailymotionx", Mock()), \
              patch.object(adapter, "yt_dlp", Mock()), \
-             patch.object(adapter, "_nemo_available", return_value=True), \
+             patch.object(adapter, "_sherpa_available", return_value=True), \
              patch.object(adapter._DailymotionTranscript, "_transcribe_via_dailymotionx") as mock_transcribe:
             mock_transcribe.return_value = "### Dailymotion Transcript:\nFallback audio"
             dm = adapter._DailymotionTranscript()
@@ -560,7 +629,7 @@ class DailymotionTranscriptTests(unittest.TestCase):
     def test_get_transcript_prepends_title(self):
         with patch.object(adapter, "dailymotionx", Mock()), \
              patch.object(adapter, "yt_dlp", Mock()), \
-             patch.object(adapter, "_nemo_available", return_value=True), \
+             patch.object(adapter, "_sherpa_available", return_value=True), \
              patch.object(adapter._DailymotionTranscript, "_transcribe_via_dailymotionx") as mock_transcribe, \
              patch.object(adapter._DailymotionTranscript, "_fetch_title") as mock_title:
             mock_title.return_value = "My Video"

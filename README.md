@@ -306,10 +306,10 @@ The following Xberg format extras are available:
 | Extra | Installation | Description |
 | :--- | :--- | :--- |
 | `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
-| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using NVIDIA NeMo Speech ASR |
+| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using sherpa-onnx with NVIDIA Parakeet TDT ASR |
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
 | `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, yt-dlp, and dailymotionx |
-| `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + NeMo Speech ASR + video platforms |
+| `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + sherpa-onnx Parakeet ASR + video platforms |
 
 To install all optional dependencies:
 ```bash
@@ -321,11 +321,11 @@ Or via uvx:
 uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server
 ```
 
-Audio/video transcription uses [NVIDIA NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for high-performance automatic speech recognition (ASR). Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model is resolved in order: (1) a locally bundled/cached directory via `NEMO_ASR_MODEL_DIR`, (2) the `NEMO_ASR_MODEL` Hugging Face repo id (default: `nvidia/parakeet-ctc-0.6b-en`, ~2.4GB), which is downloaded into the Hugging Face cache on first use, so the first transcription requires network access. NeMo works on newer PyTorch releases (torch >= 2.16 removed `torch.jit.script`); the server installs no-op shims for the removed decorators automatically, so transcription keeps working in eager mode. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix) because NeMo requires mono input.
+Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running the int8 ONNX export of [NVIDIA Parakeet TDT 0.6b](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8) for high-performance automatic speech recognition (ASR) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model (~670MB, versus ~2.4GB for the previous NeMo backend) is resolved in order: (1) a locally bundled/cached directory via `SHERPA_ASR_MODEL_DIR` (legacy `NEMO_ASR_MODEL_DIR` is still honored), (2) the bundled `models/models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. The model auto-detects English, German, Spanish, and French, and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
 
 ### YouTube and Dailymotion video transcription
 
-When crawling a search result whose URL points to a YouTube or Dailymotion video, the server retrieves the video transcript instead of the page HTML. YouTube transcripts are fetched with [youtube-transcript-api](https://pypi.org/project/youtube-transcript-api/) (no API key or headless browser required), falling back to downloading the audio with [yt-dlp](https://pypi.org/project/yt-dlp/) and transcribing it with NeMo Speech ASR. Dailymotion transcripts use [dailymotionx](https://pypi.org/project/dailymotionx/) where available, with dailymotionx + NeMo ASR fallback.
+When crawling a search result whose URL points to a YouTube or Dailymotion video, the server retrieves the video transcript instead of the page HTML. YouTube transcripts are fetched with [youtube-transcript-api](https://pypi.org/project/youtube-transcript-api/) (no API key or headless browser required), falling back to downloading the audio with [yt-dlp](https://pypi.org/project/yt-dlp/) and transcribing it with sherpa-onnx ASR. Dailymotion transcripts use [dailymotionx](https://pypi.org/project/dailymotionx/) where available, with dailymotionx + sherpa-onnx ASR fallback.
 
 This follows the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Install the `video-platforms` (or `all-formats`) extra to enable it:
 
@@ -346,7 +346,7 @@ Supported Dailymotion URL forms: `dailymotion.com/video/ID`, `dai.ly/ID`.
 - `trafilatura` - Main-text extraction from crawled HTML
 - `beautifulsoup4` - Final fallback for HTML extraction
 - `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)
-- `nemo-toolkit[asr]` (optional) - NVIDIA NeMo Speech ASR for audio/video transcription
+- `sherpa-onnx` (optional) - ONNX speech recognition (NVIDIA Parakeet TDT) for audio/video transcription
 - `moviepy` (optional) - Video audio track extraction for video transcription
 - `youtube-transcript-api` (optional) - YouTube transcript retrieval without an API key
 - `yt-dlp` (optional) - Audio/video downloader used as YouTube/Dailymotion fallback
