@@ -11,6 +11,7 @@ raises ``SearchError`` explaining how to enable LLM features.
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -57,11 +58,17 @@ class TeapotLLM:
         self._model: Optional[Any] = None
         self._tokenizer: Optional[Any] = None
         self._initialized = False
+        self._init_lock = threading.Lock()
 
     def _ensure_initialized(self) -> None:
         """Download (if needed) and load the CTranslate2 model."""
-        if self._initialized:
-            return
+        with self._init_lock:
+            if self._initialized:
+                return
+            self._load_model()
+
+    def _load_model(self) -> None:
+        """Load the CTranslate2 model and tokenizer (call with lock held)."""
         if not _TEAPOT_AVAILABLE:
             raise ImportError(
                 "ctranslate2, huggingface-hub and sentencepiece are "
