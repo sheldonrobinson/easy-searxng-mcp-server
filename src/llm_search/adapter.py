@@ -1601,13 +1601,20 @@ class _VectorRAG:
                 "Set EMBEDDINGS_DIM to at most the model's output dimension."
             )
         if self._dim > 0 and actual_dim > self._dim:
-            # Matryoshka embeddings: the first self._dim components of each
-            # embedding vector are themselves a valid lower-dimensional
-            # embedding, so keep the prefix (NOT np.resize/ndarray.resize,
-            # which reshuffle rows) and renormalize to unit length.
-            vectors = vectors[:, : self._dim]
-            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+            # Matryoshka embeddings: the first self._dim components of the
+            # last axis are themselves a valid lower-dimensional embedding.
+            # Compute the target shape from len(vectors.shape), then keep
+            # the prefix on the LAST axis (generalized to any ndim), and
+            # renormalize to unit length along that axis. Do NOT use
+            # np.resize/ndarray.resize: they truncate/expand the C-order
+            # flat buffer, which would reshuffle elements across leading
+            # axes (e.g. batch rows) instead of truncating per embedding.
+            target_embedding_dims = list(vectors.shape)
+            target_embedding_dims[-1] = self._dim
+            vectors = vectors[..., : self._dim]
+            norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
             vectors = vectors / np.maximum(norms, 1e-12)
+            # vectors.shape == tuple(target_embedding_dims)
         return vectors.tolist()
 
     async def _embed_remote(self, texts: List[str]) -> List[List[float]]:
