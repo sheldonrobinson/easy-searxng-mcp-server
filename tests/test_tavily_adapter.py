@@ -1,4 +1,4 @@
-"""Regression tests for the Tavily adapter and its content extraction."""
+"""Regression tests for the SearX adapter (Tavily-compatible) and its content extraction."""
 
 import io
 import sys

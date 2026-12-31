@@ -1,1 +1,1 @@
-"""Tavily settings package."""
+"""SearX adapter settings package."""

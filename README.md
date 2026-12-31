@@ -290,10 +290,10 @@ Or with explicit URL:
 | `TAVILY_API_KEY` | Tavily API key for unified search API |
 | `BRAVE_API_KEY` | Brave Search API key for unified search API |
 | `EXA_API_KEY` | Exa API key for unified search API |
-| `TAVILY_TIMEOUT` | Tavily adapter HTTP timeout (default: 10). |
-| `TAVILY_USER_AGENT` | User agent for Tavily adapter. |
-| `TAVILY_MAX_RESULTS` | Max results for Tavily adapter (default: 10). |
-| `TAVILY_CONTENT_LENGTH` | Content length for Tavily adapter (default: 2500). |
+| `TAVILY_TIMEOUT` | SearX adapter (Tavily-compatible) HTTP timeout (default: 10). |
+| `TAVILY_USER_AGENT` | User agent for SearX adapter (Tavily-compatible). |
+| `TAVILY_MAX_RESULTS` | Max results for SearX adapter (Tavily-compatible) (default: 10). |
+| `TAVILY_CONTENT_LENGTH` | Content length for SearX adapter (Tavily-compatible) (default: 2500). |
 | `TEAPOT_MODEL_REPO` | Hugging Face repo for TeapotLLM model (default: `jncraton/teapotllm-ct2-int8`). |
 | `TEAPOT_MODEL_DIR` | Local directory for cached TeapotLLM model. |
 | `TEAPOT_DEVICE` | Device for TeapotLLM inference (default: `cpu`). |
@@ -691,7 +691,7 @@ Supported Dailymotion URL forms: `dailymotion.com/video/ID`, `dai.ly/ID`.
 - `searxng` - Core SearXNG client and MCP server
 - `uvicorn`, `starlette`, `sse-starlette`, `anyio` - Streamable HTTP transport
 - `flask`, `waitress` - Web server for embedded mode
-- `aiohttp` - Asynchronous HTTP fetching for the Tavily adapter
+- `aiohttp` - Asynchronous HTTP fetching for the SearX adapter
 - `trafilatura` - Main-text extraction from crawled HTML
 - `beautifulsoup4` - Final fallback for HTML extraction
 - `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)

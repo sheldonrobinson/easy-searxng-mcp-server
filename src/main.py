@@ -1677,7 +1677,7 @@ def main() -> None:
             searxng_url = "https://searx.party"
             unified_router.configure_searxng_pool([searxng_url], top_n)
 
-    # Configure Tavily adapter
+    # Configure SearX adapter (Tavily-compatible LLM search adapter)
     SearXAdapter.configure_searx_adapter(
         searx_config=SearXAdapterConfig(
             settings=None,
