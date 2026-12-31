@@ -214,6 +214,11 @@ tempCodeRunnerFile.py
 # PyPI configuration file
 .pypirc
 
+# Local scratch / working files (not for publishing)
+.tmp/
+notes/
+_live_stdio_smoke.py
+
 # Marimo
 marimo/_static/
 marimo/_lsp/

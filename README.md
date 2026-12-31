@@ -94,7 +94,8 @@ cd <path-to-source>
 | `--transport` | MCP transport: `stdio` (default) or `streamable-http`. |
 | `--embedded` | Start the SearXNG web app in-process on localhost, then connect via HttpSearchAdapter. No separate server required. |
 | `--http` | Connect to a remote SearXNG instance via HTTP (requires `--searxng-url` or `SEARXNG_URL` env var; defaults to `https://searx.party/`). |
-| `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`; default: `https://searx.party/`), or `auto` to select an instance automatically (see below). |
+| `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`; default: `https://searx.party/`), or `auto` to select an instance automatically (see below). Comma-separated list of URLs builds a fallback / load-balancing pool. |
+| `--searxng-top-n` | Maximum number of SearXNG instances in the fallback / load-balancing pool (default: 3, or `SEARXNG_TOP_N` env var). Queries are round-robined across the pool and failed instances are skipped on HTTP 429 / bot-limiter / service-denial errors. |
 | `--host` | Host to bind for streamable-http transport (default: 127.0.0.1). |
 | `--port` | Port to bind for streamable-http transport (default: 8000). |
 | `--sxng-port` | Port for embedded SearXNG server (default: 11888). |
@@ -286,7 +287,8 @@ Or with explicit URL:
 
 | Variable | Description |
 | :--- | :--- |
-| `SEARXNG_URL` | URL of the remote SearXNG instance (default: `https://searx.party/`). |
+| `SEARXNG_URL` | URL of the remote SearXNG instance (default: `https://searx.party/`). Comma-separated list builds a fallback / load-balancing pool. |
+| `SEARXNG_TOP_N` | Maximum pool size for SearXNG instances (default: 3). CLI flag `--searxng-top-n` overrides. |
 | `TAVILY_API_KEY` | Tavily API key for unified search API |
 | `BRAVE_API_KEY` | Brave Search API key for unified search API |
 | `EXA_API_KEY` | Exa API key for unified search API |
