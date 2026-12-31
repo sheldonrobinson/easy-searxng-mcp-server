@@ -1591,9 +1591,16 @@ class _VectorRAG:
             denominator = np.maximum(mask.sum(axis=1, keepdims=True), 1.0)
             pooled = (hidden * mask[..., None]).sum(axis=1) / denominator
 
-        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
-        vectors = pooled / np.maximum(norms, 1e-12)
-        actual_dim = int(vectors.shape[-1])
+        # Truncate the embedding axis BEFORE normalizing so norms are
+        # computed exactly once. Matryoshka embeddings: the first
+        # self._dim components of the last axis are themselves a valid
+        # lower-dimensional embedding; prefix-truncate on the LAST axis
+        # (generalized to any ndim). Do NOT use np.resize/ndarray.resize:
+        # they truncate/expand the C-order flat buffer, which reshuffles
+        # elements across the leading axes (e.g. batch rows) instead of
+        # truncating per embedding. Truncating first is mathematically
+        # identical to normalize -> truncate -> renormalize.
+        actual_dim = int(pooled.shape[-1])
         if self._dim > 0 and actual_dim < self._dim:
             raise RuntimeError(
                 f"Local embedding dimension mismatch: EMBEDDINGS_DIM={self._dim}, "
@@ -1601,20 +1608,11 @@ class _VectorRAG:
                 "Set EMBEDDINGS_DIM to at most the model's output dimension."
             )
         if self._dim > 0 and actual_dim > self._dim:
-            # Matryoshka embeddings: the first self._dim components of the
-            # last axis are themselves a valid lower-dimensional embedding.
-            # Compute the target shape from len(vectors.shape), then keep
-            # the prefix on the LAST axis (generalized to any ndim), and
-            # renormalize to unit length along that axis. Do NOT use
-            # np.resize/ndarray.resize: they truncate/expand the C-order
-            # flat buffer, which would reshuffle elements across leading
-            # axes (e.g. batch rows) instead of truncating per embedding.
-            target_embedding_dims = list(vectors.shape)
+            target_embedding_dims = list(pooled.shape)
             target_embedding_dims[-1] = self._dim
-            vectors = vectors[..., : self._dim]
-            norms = np.linalg.norm(vectors, axis=-1, keepdims=True)
-            vectors = vectors / np.maximum(norms, 1e-12)
-            # vectors.shape == tuple(target_embedding_dims)
+            pooled = pooled[..., : self._dim]
+        norms = np.linalg.norm(pooled, axis=-1, keepdims=True)
+        vectors = pooled / np.maximum(norms, 1e-12)
         return vectors.tolist()
 
     async def _embed_remote(self, texts: List[str]) -> List[List[float]]:
