@@ -178,7 +178,7 @@ except ImportError:
 
 DEFAULT_EMBEDDINGS_DIM = 384
 DEFAULT_LOCAL_EMBEDDINGS_MODEL = (
-    "keisuke-miyako/all-MiniLM-L6-v2-ct2-int8"
+    "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8"
 )
 
 

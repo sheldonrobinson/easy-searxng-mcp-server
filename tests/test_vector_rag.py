@@ -456,7 +456,7 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
         self.assertIsNone(config.embeddings_url)
         self.assertEqual(
             config.embeddings_model,
-            "keisuke-miyako/all-MiniLM-L6-v2-ct2-int8",
+            "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8",
         )
         self.assertEqual(config.embeddings_dim, 384)
 

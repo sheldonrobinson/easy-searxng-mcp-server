@@ -1478,7 +1478,7 @@ def main() -> None:
             "reverb-diarization-v1), "
             "ultra (best quality, 1024-dim Arctic Embed, Cohere transcribe, "
             "reverb-diarization-v2). "
-            "Default: none (uses individual options/env vars)."
+            "Default: lite (uses individual options/env vars to override)."
         ),
     )
 
@@ -1642,12 +1642,15 @@ def main() -> None:
     # A --profile selection overrides individual model options and env vars
     # for the bundled models. Individual CLI options still take precedence
     # over the profile if explicitly provided.
+    # Default profile is "lite" if not specified.
+    # Profile embedding settings only apply when NO embeddings_url is configured
+    # (i.e., for local models). Remote embeddings use their own model config.
     profile = args.profile
     if profile is None:
-        profile = os.getenv("PROFILE")
+        profile = os.getenv("PROFILE", "lite")
     if profile is not None:
         profile = profile.strip().lower()
-    if profile not in (None, "lite", "pro", "ultra"):
+    if profile not in ("lite", "pro", "ultra"):
         parser.error(f"Invalid --profile value: {profile!r}. Choose from: lite, pro, ultra")
 
     # Define profile presets
@@ -1675,13 +1678,19 @@ def main() -> None:
         },
     }
 
-    if profile is not None:
-        preset = PROFILES[profile]
-        # Only apply profile defaults if the user didn't explicitly override via CLI
-        # (argparse defaults to None, so we can check if the value is still None)
-        for key, val in preset.items():
-            if getattr(args, key.replace('-', '_'), None) is None:
-                setattr(args, key.replace('-', '_'), val)
+    preset = PROFILES[profile]
+    # Only apply profile defaults if the user didn't explicitly override via CLI
+    # (argparse defaults to None, so we can check if the value is still None)
+    # Profile embedding settings (embeddings_model, embeddings_dim) only apply
+    # when NO embeddings_url is configured (local models only).
+    embeddings_url_configured = bool(
+        args.embeddings_url or os.getenv("EMBEDDINGS_URL")
+    )
+    for key, val in preset.items():
+        if key in ("embeddings_model", "embeddings_dim") and embeddings_url_configured:
+            continue  # Skip profile embedding settings for remote endpoints
+        if getattr(args, key.replace('-', '_'), None) is None:
+            setattr(args, key.replace('-', '_'), val)
 
     # Determine embeddings configuration
     if args.embeddings_url:
