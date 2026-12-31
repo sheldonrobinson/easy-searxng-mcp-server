@@ -1465,6 +1465,24 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--profile",
+        type=str,
+        default=None,
+        choices=["lite", "pro", "ultra"],
+        help=(
+            "Select a preset profile that configures embedding, ASR, and "
+            "diarization models together. Overrides individual model options "
+            "and environment variables. Profiles: "
+            "lite (fast, 384-dim MiniLM-L12, tiny-ASR, pyannote seg), "
+            "pro (balanced, 768-dim Granite multilingual, Parakeet ASR, "
+            "reverb-diarization-v1), "
+            "ultra (best quality, 1024-dim Arctic Embed, Cohere transcribe, "
+            "reverb-diarization-v2). "
+            "Default: none (uses individual options/env vars)."
+        ),
+    )
+
+    parser.add_argument(
         "--smart",
         action="store_true",
         help=(
@@ -1617,6 +1635,53 @@ def main() -> None:
                     _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
                 except (AttributeError, OSError, ValueError):
                     pass
+
+
+
+    # --- Profile resolution ---
+    # A --profile selection overrides individual model options and env vars
+    # for the bundled models. Individual CLI options still take precedence
+    # over the profile if explicitly provided.
+    profile = args.profile
+    if profile is None:
+        profile = os.getenv("PROFILE")
+    if profile is not None:
+        profile = profile.strip().lower()
+    if profile not in (None, "lite", "pro", "ultra"):
+        parser.error(f"Invalid --profile value: {profile!r}. Choose from: lite, pro, ultra")
+
+    # Define profile presets
+    PROFILES = {
+        "lite": {
+            "embeddings_model": "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8",
+            "embeddings_dim": 384,
+            "asr_model_repo": "sherpa-onnx-tiny-asr-zipformer-en-pt-it-es-int8",
+            "diar_segmentation_repo": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
+            "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+        },
+        "pro": {
+            "embeddings_model": "keisuke-miyako/granite-embedding-278m-multilingual-ct2-int8",
+            "embeddings_dim": 768,
+            "asr_model_repo": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+            "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v1",
+            "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+        },
+        "ultra": {
+            "embeddings_model": "keisuke-miyako/snowflake-arctic-embed-m-v2.0-ct2-float16",
+            "embeddings_dim": 1024,
+            "asr_model_repo": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano",
+            "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v2",
+            "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+        },
+    }
+
+    if profile is not None:
+        preset = PROFILES[profile]
+        # Only apply profile defaults if the user didn't explicitly override via CLI
+        # (argparse defaults to None, so we can check if the value is still None)
+        for key, val in preset.items():
+            if getattr(args, key.replace('-', '_'), None) is None:
+                setattr(args, key.replace('-', '_'), val)
 
     # Determine embeddings configuration
     if args.embeddings_url:
