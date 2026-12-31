@@ -472,28 +472,67 @@ class DiarizationTests(unittest.TestCase):
 
     # ------------------------------------------------------------ gating
 
+    def _make_asr_instance(self, seg_exists=True, emb_exists=True):
+        """Create a minimal _SherpaOnnxASR instance for testing.
+
+        Uses temporary directories with/without dummy model files
+        to simulate presence/absence of diarization models.
+        """
+        import tempfile
+        import os
+        asr = adapter._SherpaOnnxASR()
+        # Use temp dirs for the model directories
+        seg_dir = tempfile.mkdtemp(prefix="diar_seg_")
+        emb_dir = tempfile.mkdtemp(prefix="diar_emb_")
+        asr._diar_segmentation_dir = seg_dir
+        asr._diar_embedding_dir = emb_dir
+        if seg_exists:
+            # Create a dummy model file
+            open(os.path.join(seg_dir, "model.onnx"), "wb").close()
+        if emb_exists:
+            open(os.path.join(emb_dir, "campplus_cn_en_common_200k.onnx"), "wb").close()
+        return asr
+
     def test_diarization_env_gate_values(self):
         import os
-
-        requested = adapter._SherpaOnnxASR._diarization_requested
+        # Test with NO models available -> should default to False
+        asr = self._make_asr_instance(seg_exists=False, emb_exists=False)
         with self._clear_diar_env():
-            self.assertFalse(requested())
+            self.assertFalse(asr._diarization_requested())
+            # Opt-in via env should still work
             for value in ("1", "true", "YES", "on"):
                 with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": value}):
-                    self.assertTrue(requested(), value)
+                    self.assertTrue(asr._diarization_requested(), value)
+            # Opt-out via env
             for value in ("0", "no", "", "off"):
                 with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": value}):
-                    self.assertFalse(requested(), value)
+                    self.assertFalse(asr._diarization_requested(), value)
+        # Test with models available -> should default to True (opt-out)
+        asr = self._make_asr_instance(seg_exists=True, emb_exists=True)
+        with self._clear_diar_env():
+            self.assertTrue(asr._diarization_requested())
+            # Opt-out via env should still work
+            for value in ("0", "false", "no", "off"):
+                with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": value}):
+                    self.assertFalse(asr._diarization_requested(), value)
+            # Explicit opt-in via env still works
+            for value in ("1", "true", "yes", "on"):
+                with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": value}):
+                    self.assertTrue(asr._diarization_requested(), value)
 
     def test_diarize_kwarg_overrides_env(self):
         import os
-
-        requested = adapter._SherpaOnnxASR._diarization_requested
+        asr = self._make_asr_instance(seg_exists=True, emb_exists=True)
         with self._clear_diar_env():
-            self.assertFalse(requested(diarize=False))
+            # Explicit kwarg False overrides everything
+            self.assertFalse(asr._diarization_requested(diarize=False))
             with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": "1"}):
-                self.assertFalse(requested(diarize=False))
-                self.assertTrue(requested(diarize=True))
+                self.assertFalse(asr._diarization_requested(diarize=False))
+                self.assertTrue(asr._diarization_requested(diarize=True))
+            # Explicit kwarg True overrides opt-out env
+            with patch.dict(os.environ, {"SHERPA_ASR_DIARIZE": "0"}):
+                self.assertTrue(asr._diarization_requested(diarize=True))
+                self.assertFalse(asr._diarization_requested(diarize=False))
 
     def test_env_num_speakers_values(self):
         import os
@@ -686,11 +725,18 @@ class DiarizationTests(unittest.TestCase):
     @patch.object(adapter._SherpaOnnxASR, "_diarize_segments")
     @patch.object(adapter._SherpaOnnxASR, "_get_model")
     @patch.object(adapter._SherpaOnnxASR, "_load_audio_samples")
-    def test_diarization_disabled_by_default(
+    def test_diarization_disabled_when_no_models(
         self, mock_load, mock_get_model, mock_diar_segments
     ):
+        """Without diarization models, diarization is disabled by default."""
+        import tempfile
         with self._clear_diar_env():
             asr = adapter._SherpaOnnxASR()
+            # Ensure no diarization models are found by pointing to empty temp dirs
+            seg_dir = tempfile.mkdtemp(prefix="diar_seg_empty_")
+            emb_dir = tempfile.mkdtemp(prefix="diar_emb_empty_")
+            asr._diar_segmentation_dir = seg_dir
+            asr._diar_embedding_dir = emb_dir
             mock_load.return_value = ([0.0] * 16, 16000)
             mock_get_model.return_value = _FakeRecognizer(text="Hello there")
             out = asr._transcribe_file("dummy.wav")

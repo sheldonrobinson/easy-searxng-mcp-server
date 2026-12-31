@@ -607,15 +607,44 @@ class _SherpaOnnxASR:
         except ValueError:
             return None
 
-    @staticmethod
-    def _diarization_requested(diarize=None):
-        """Diarization is opt-in: explicit kwarg wins over the env flag."""
+    def _diarization_requested(self, diarize=None):
+        """Diarization defaults to opt-out when models exist, opt-in when they don't.
+
+        Priority:
+        1. Explicit kwarg (diarize=True/False) always wins
+        2. Environment var overrides default:
+           - If models exist: SHERPA_ASR_DIARIZE=0/false/no/off -> False
+           - If no models: SHERPA_ASR_DIARIZE=1/true/yes/on -> True
+        3. Default based on local model availability:
+           - Models exist -> True (opt-out)
+           - No models -> False (opt-in)
+        """
+        # 1. Explicit kwarg takes precedence
         if diarize is not None:
             return bool(diarize)
-        return (
-            os.getenv("SHERPA_ASR_DIARIZE", "").strip().lower()
-            in _SHERPA_DIAR_TRUTHY
-        )
+        
+        # Check if valid diarization models exist locally
+        models_exist = False
+        if self._diar_segmentation_dir and self._diar_embedding_dir:
+            seg_file = _SherpaOnnxASR._find_diar_model_files(
+                self._diar_segmentation_dir)
+            emb_file = _SherpaOnnxASR._find_diar_embedding_file(
+                self._diar_embedding_dir)
+            if seg_file and emb_file:
+                models_exist = True
+        
+        # 2. Environment var can override the default
+        env_val = os.getenv("SHERPA_ASR_DIARIZE", "").strip().lower()
+        if env_val:
+            if models_exist:
+                # Models exist: env opt-out values disable diarization
+                return env_val not in {"0", "false", "no", "off"}
+            else:
+                # No models: env opt-in values enable diarization
+                return env_val in {"1", "true", "yes", "on"}
+        
+        # 3. Default based on model availability
+        return models_exist
 
     def _get_diarizer(self, num_speakers=None):
         """Build (or reconfigure) the speaker diarization pipeline.
