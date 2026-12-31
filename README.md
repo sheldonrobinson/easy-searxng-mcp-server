@@ -23,7 +23,7 @@ Search, and Brave Search.
     time range, safe search, and result limits.
 - **LLM Search Adapter**: Provides a Tavily-compatible interface plus
   unified search capabilities (search, extract, answer, videos, images,
-  places, news) using SearXNG as the backend fallback (`TavilyAdapter`).
+  places, news) using SearXNG as the backend fallback (`SearXAdapter`).
 - **Web Content Extraction**: Uses Trafilatura for HTML article extraction and
   optional Xberg document-intelligence conversion for supported documents and HTML fallback.
 - **Smart VectorRAG Reranking**: Optional `--smart` semantic reranking with
