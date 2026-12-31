@@ -618,6 +618,110 @@ def select_instance(
         "explicit --searxng-url.")
 
 
+def select_instances(
+    top_n: int = 3,
+    enable_bypass: bool = False,
+    local_probe: Optional[Callable[[str], bool]] = None,
+    registry_fetch: Optional[Callable[[], dict]] = None,
+    country_lookup: Optional[Callable[[], Optional[str]]] = None,
+    batch_country_lookup: Optional[Callable[[List[str]], Dict[str, str]]] = None,
+    latency_fn: Optional[Callable[[str], Optional[float]]] = None,
+    probe_fn: Optional[Callable[[str], str]] = None,
+) -> List[str]:
+    """Select up to ``top_n`` usable SearXNG instances.
+
+    Mirrors :func:`select_instance` but collects up to ``top_n`` conforming
+    instances (local first, then ranked registry candidates) so the caller
+    can build a fallback / load-balancing pool. Returns the URLs in
+    preference order (best first).
+    """
+    top_n = max(1, top_n)
+    local_probe = local_probe or _probe_local
+    registry_fetch = registry_fetch or fetch_registry
+    country_lookup = country_lookup or user_country
+    batch_country_lookup = batch_country_lookup or lookup_countries
+    latency_fn = latency_fn or tcp_latency
+    probe_fn = probe_fn or probe_instance
+
+    # ---- Option A: a local SearXNG on the runner's default port ----
+    for local in LOCAL_CANDIDATES:
+        try:
+            if local_probe(local):
+                logger.info("Using local SearXNG instance at %s", local)
+                return [local]
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+    # ---- Option B: remote instances from the searx.space registry ----
+    try:
+        candidates = candidates_from_registry(registry_fetch())
+    except Exception as exc:  # pylint: disable=broad-except
+        raise AutoSelectionError(
+            f"Could not load the searx.space instance registry: {exc}"
+        ) from exc
+    if not candidates:
+        raise AutoSelectionError(
+            "The searx.space instance registry listed no usable instances.")
+
+    country = country_lookup()
+    if country:
+        countries = batch_country_lookup(
+            [c["geo_key"] for c in candidates]) or {}
+        for candidate in candidates:
+            candidate["country"] = countries.get(candidate["geo_key"])
+        matched = [c for c in candidates if c["country"] == country]
+        pools = [matched, candidates] if matched else [candidates]
+    else:
+        pools = [candidates]
+
+    chosen: List[str] = []
+    tried_urls: set[str] = set()
+    for pool in pools:
+        if len(chosen) >= top_n:
+            break
+        ranked = sorted(pool, key=lambda c: (
+            -c["grade_rank"], c["timing_load"], -c["score"]))
+        to_measure = [c for c in ranked[:_MAX_LATENCY_CANDIDATES]
+                      if c["url"] not in tried_urls]
+        _measure_latencies(to_measure, latency_fn)
+        pool_ranked = sorted(to_measure, key=_rank_key)
+        for start in range(0, min(len(pool_ranked), _MAX_PROBE_CANDIDATES),
+                           _PROBE_BATCH_SIZE):
+            if len(chosen) >= top_n:
+                break
+            batch = pool_ranked[start:start + _PROBE_BATCH_SIZE]
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=len(batch)) as ex:
+                futures = {ex.submit(probe_fn, c["url"]): c for c in batch}
+                verdicts = {}
+                for future in concurrent.futures.as_completed(futures):
+                    try:
+                        verdicts[id(futures[future])] = future.result()
+                    except Exception:  # pylint: disable=broad-except
+                        verdicts[id(futures[future])] = "unusable"
+            for candidate in batch:  # rank order within the batch
+                if len(chosen) >= top_n:
+                    break
+                verdict = verdicts.get(id(candidate), "unusable")
+                if _conforming(verdict, enable_bypass):
+                    logger.info(
+                        "Pool instance %s selected (verdict=%s, grade=%s, "
+                        "country=%s, latency=%s)",
+                        candidate["url"], verdict, candidate["grade"],
+                        candidate["country"],
+                        ("%.0f ms" % (candidate["latency"] * 1000))
+                        if candidate.get("latency") else "n/a")
+                    chosen.append(candidate["url"])
+        tried_urls.update(c["url"] for c in to_measure)
+
+    if not chosen:
+        raise AutoSelectionError(
+            "No accessible SearXNG instance found on https://searx.space/ "
+            f"conforming to the passed options (enable_bypass={enable_bypass}). "
+            "Run with --embedded, or pass an explicit --searxng-url.")
+    return chosen
+
+
 def _probe_local(url: str, timeout: float = 2.5) -> bool:
     """Whether a usable SearXNG answers at the local runner address."""
     base = url.rstrip("/") + "/"

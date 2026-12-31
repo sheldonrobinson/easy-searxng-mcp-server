@@ -21,8 +21,9 @@ Search, and Brave Search.
   - `search`: Basic search via SearXNG client.
   - `web_search`: Full-featured web search with categories, engines, language,
     time range, safe search, and result limits.
-- **Tavily-Compatible Adapter**: Provides a Tavily-compatible interface
-  (`TavilyAdapter`) that wraps SearXNG results in Tavily's response format.
+- **LLM Search Adapter**: Provides a Tavily-compatible interface plus
+  unified search capabilities (search, extract, answer, videos, images,
+  places, news) using SearXNG as the backend fallback (`TavilyAdapter`).
 - **Web Content Extraction**: Uses Trafilatura for HTML article extraction and
   optional Xberg document-intelligence conversion for supported documents and HTML fallback.
 - **Smart VectorRAG Reranking**: Optional `--smart` semantic reranking with
@@ -50,9 +51,9 @@ easy-searxng-mcp-server/
 │   ├── shared/
 │   │   ├── __init__.py
 │   │   └── types.py            # Shared data types (TavilyResult, etc.)
-│   ├── tavily/
+│   ├── llm_search/
 │   │   ├── __init__.py
-│   │   ├── adapter.py          # Tavily-compatible adapter
+│   │   ├── adapter.py          # LLM search adapter (SearXNG backend)
 │   │   └── settings/
 │   │       ├── __init__.py
 │   │       └── tavily_defaults.yml
@@ -286,11 +287,266 @@ Or with explicit URL:
 | Variable | Description |
 | :--- | :--- |
 | `SEARXNG_URL` | URL of the remote SearXNG instance (default: `https://searx.party/`). |
+| `TAVILY_API_KEY` | Tavily API key for unified search API |
+| `BRAVE_API_KEY` | Brave Search API key for unified search API |
+| `EXA_API_KEY` | Exa API key for unified search API |
 | `TAVILY_TIMEOUT` | Tavily adapter HTTP timeout (default: 10). |
 | `TAVILY_USER_AGENT` | User agent for Tavily adapter. |
 | `TAVILY_MAX_RESULTS` | Max results for Tavily adapter (default: 10). |
 | `TAVILY_CONTENT_LENGTH` | Content length for Tavily adapter (default: 2500). |
+| `TEAPOT_MODEL_REPO` | Hugging Face repo for TeapotLLM model (default: `jncraton/teapotllm-ct2-int8`). |
+| `TEAPOT_MODEL_DIR` | Local directory for cached TeapotLLM model. |
+| `TEAPOT_DEVICE` | Device for TeapotLLM inference (default: `cpu`). |
+| `TEAPOT_COMPUTE_TYPE` | Compute type for TeapotLLM (default: `int8`). |
 
+### Unified Search API (Tavily / Brave / Exa)
+
+The server exposes a generic, provider-agnostic search API that consolidates
+equivalent functionality across [Tavily](https://tavily.com/),
+[Brave Search](https://brave.com/search/api/), and [Exa](https://exa.ai/).
+Similar endpoints are unified under a single MCP tool, with automatic provider
+selection based on configured API keys.
+
+#### Provider environment variables
+
+| Variable | Provider | Description |
+| :--- | :--- | :--- |
+| `TAVILY_API_KEY` | Tavily | API key for Tavily search/extract/crawl/map/research |
+| `BRAVE_API_KEY` | Brave Search | API key for Brave search/answers/llm-context/videos/images/places/news |
+| `EXA_API_KEY` | Exa | API key for Exa search/contents/answer/deep-search/highlights/news/legal |
+
+Set at least one of these to enable the corresponding provider. When multiple
+keys are configured, the router auto-selects the first available provider that
+supports the requested operation. Pass `provider` in the tool arguments to force
+a specific backend.
+
+#### Unified MCP tools
+
+| Tool | Consolidates | Providers | Required params |
+| :--- | :--- | :--- | :--- |
+| `unified_search` | Tavily.search / Brave.search / Exa.search | tavily, brave, exa | `query` |
+| `unified_extract` | Tavily.extract / Exa.contents | tavily, exa | `urls` |
+| `unified_answer` | Brave.answers / Exa.answer / Tavily.include_answer | brave, exa, tavily | `query` |
+| `unified_crawl` | Tavily.crawl | tavily | `url` |
+| `unified_map` | Tavily.map | tavily | `url` |
+| `unified_videos` | Brave.videos | brave | `query` |
+| `unified_images` | Brave.images | brave | `query` |
+| `unified_places` | Brave.places | brave | `query` |
+| `unified_research` | Tavily.research / Exa.deep-search | tavily, exa | `query` |
+| `unified_research_status` | Tavily research task status | tavily | `task_id` |
+| `unified_highlights` | Brave.llm-context / Exa.highlights | brave, exa | `query` or `urls` |
+| `unified_news` | Brave.news / Exa.news | brave, exa | `query` |
+| `unified_legal` | Exa legal & public records | exa | `query` |
+
+#### Examples
+
+**Unified web search (auto-selects provider):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_search",
+  "arguments": {
+    "query": "climate change policy 2026",
+    "max_results": 10,
+    "time_range": "month",
+    "provider": "auto"
+  }
+}
+```
+
+**Force a specific provider (Tavily):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_search",
+  "arguments": {
+    "query": "quantum computing",
+    "provider": "tavily",
+    "search_depth": "advanced",
+    "include_answer": true
+  }
+}
+```
+
+**Deep research (Tavily.research = Exa.deep-search):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_research",
+  "arguments": {
+    "query": "impact of AI on healthcare",
+    "provider": "auto",
+    "max_results": 10,
+    "search_depth": "advanced"
+  }
+}
+```
+
+Returns a `task_id`; poll with `unified_research_status`:
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_research_status",
+  "arguments": {
+    "task_id": "task_abc123",
+    "provider": "tavily"
+  }
+}
+```
+
+**Highlights / LLM context (Brave.llm-context = Exa.highlights):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_highlights",
+  "arguments": {
+    "query": "renewable energy subsidies",
+    "provider": "brave",
+    "max_results": 5
+  }
+}
+```
+
+Or provide URLs for context extraction:
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_highlights",
+  "arguments": {
+    "urls": ["https://example.com/article1", "https://example.com/article2"],
+    "provider": "brave",
+    "include_raw_content": true
+  }
+}
+```
+
+**News search (Brave.news = Exa.news):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_news",
+  "arguments": {
+    "query": "AI regulation",
+    "provider": "exa",
+    "time_range": "week",
+    "max_results": 10
+  }
+}
+```
+
+**Legal & public records (Exa only):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_legal",
+  "arguments": {
+    "query": "supreme court patent ruling",
+    "provider": "exa",
+    "max_results": 5
+  }
+}
+```
+
+**Page extraction (Tavily.extract = Exa.contents):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_extract",
+  "arguments": {
+    "urls": ["https://example.com/page1", "https://example.com/page2"],
+    "provider": "auto",
+    "include_raw_content": true
+  }
+}
+```
+
+**Question answering (Brave.answers = Exa.answer):**
+
+```json
+{
+  "method": "tools/call",
+  "name": "unified_answer",
+  "arguments": {
+    "query": "What is the capital of France?",
+    "provider": "auto",
+    "max_results": 5
+  }
+}
+```
+
+#### Provider capability matrix
+
+| Capability | Tavily | Brave | Exa | SearXNG (LLM-assisted) |
+| :---: | :---: | :---: | :---: | :---: |
+| search | YES | YES | YES | YES |
+| extract / contents | YES | NO | YES | YES |
+| answer | YES (include_answer) | YES | YES | YES |
+| crawl | YES | NO | NO | YES (TeapotLLM) |
+| map | YES | NO | NO | YES (TeapotLLM) |
+| videos | NO | YES | NO | YES |
+| images | NO | YES | NO | YES |
+| places | NO | YES | NO | YES |
+| research / deep-search | YES | NO | YES | YES (TeapotLLM) |
+| research status | YES | NO | NO | YES (TeapotLLM) |
+| highlights / llm-context | NO | YES | YES | YES (TeapotLLM) |
+| news | NO | YES | YES | YES |
+| legal & public records | NO | NO | YES | YES (TeapotLLM) |
+
+#### Implementation notes
+
+- **Provider auto-selection**: When `provider` is omitted or `"auto"`, the router
+  selects the first available provider (by API key) that supports the requested
+  operation, in the order: Tavily → Brave → Exa.
+- **Exa deep-search**: Exa does not have a separate deep-search endpoint; the
+  router maps `unified_research` to Exa's `/search` with `type=neural` and
+  `useAutoprompt=true`, which is Exa's deep research mode.
+- **Brave llm-context**: Maps to Brave's `GET /llm/context` endpoint, returning
+  rich, citation-ready context for an LLM.
+- **Exa legal/news**: Maps to Exa's `/search` with `type=legal` or `type=news`
+  respectively.
+
+### SearXNG LLM Assistance (TeapotLLM)
+
+SearXNG does not natively support crawl, map, research, research_status,
+highlights, or legal. When the `[llm]` extra is installed, these capabilities
+are provided through LLM assistance using the
+[jncraton/teapotllm-ct2-int8](https://huggingface.co/jncraton/teapotllm-ct2-int8)
+model (CTranslate2 int8 quantized, CPU-friendly):
+
+| Capability | How TeapotLLM helps |
+| :--- | :--- |
+| crawl | Fetches pages, then LLM summarizes each page's content |
+| map | Discovers site URLs, then LLM organizes them into a hierarchical sitemap |
+| research | Runs multiple search angles, then LLM synthesizes findings into a report |
+| research_status | Polls in-memory task store for async research progress |
+| highlights | Searches/fetches content, then LLM extracts key insights with citations |
+| legal | Searches legal domains, then LLM summarizes findings with case/statute citations |
+
+Install:
+```bash
+pip install 'easy-searxng-mcp-server[llm]'
+```
+
+Or via uvx:
+```bash
+uvx --from "easy-searxng-mcp-server[llm]" easy-searxng-mcp-server
+```
+
+The model is downloaded from Hugging Face on first use and cached locally.
+Set `TEAPOT_MODEL_REPO` to override the default model. All LLM-assisted
+capabilities gracefully degrade (return partial results or raise
+`SearchError`) if TeapotLLM is unavailable.
+
+## Crawled Content and Supported File Formats
 ## Crawled Content and Supported File Formats
 
 When result crawling is enabled, the server uses
@@ -308,6 +564,7 @@ The following Xberg format extras are available:
 | `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
 | `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using sherpa-onnx with NVIDIA Parakeet TDT ASR |
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
+| `[llm]` | `pip install 'easy-searxng-mcp-server[llm]'` | TeapotLLM LLM assistance for SearXNG capabilities (crawl, map, research, highlights, legal) via ctranslate2 + huggingface-hub + sentencepiece |
 | `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, yt-dlp, and dailymotionx |
 | `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + sherpa-onnx Parakeet ASR + video platforms |
 

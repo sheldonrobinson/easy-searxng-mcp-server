@@ -12,7 +12,7 @@ import aiohttp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import tavily.adapter as adapter  # noqa: E402
+import llm_search.adapter as adapter  # noqa: E402
 
 
 class _FakeStream:

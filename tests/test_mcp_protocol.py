@@ -43,7 +43,9 @@ class MCPRequestHandlerTests(IsolatedAsyncioTestCase):
             await client.initialize()
 
             listed = await client.list_tools()
-            self.assertEqual([tool.name for tool in listed.tools], ["web_search"])
+            tool_names = [tool.name for tool in listed.tools]
+            self.assertIn("web_search", tool_names)
+            self.assertEqual(tool_names[0], "web_search")
             self.assertIn(
                 "safe_search", listed.tools[0].input_schema["properties"]
             )

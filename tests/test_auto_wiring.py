@@ -131,14 +131,14 @@ class AutoSelectionWiringTests(unittest.TestCase):
             start_auto = stack.enter_context(
                 patch.object(main, "_start_auto_select_async")
             )
-            select_instance = stack.enter_context(
-                patch.object(main, "select_instance")
+            select_instances = stack.enter_context(
+                patch.object(main, "select_instances")
             )
             main.main()
-        return search_port_type, start_auto, select_instance
+        return search_port_type, start_auto, select_instances
 
     def test_explicit_url_binds_port_synchronously(self):
-        search_port_type, start_auto, select_instance = self._invoke_main(
+        search_port_type, start_auto, select_instances = self._invoke_main(
             ["--searxng-url", "https://example.org/"],
         )
 
@@ -147,20 +147,20 @@ class AutoSelectionWiringTests(unittest.TestCase):
             enable_bypass=False,
         )
         start_auto.assert_not_called()
-        select_instance.assert_not_called()
+        select_instances.assert_not_called()
 
     def test_default_url_binds_port_synchronously(self):
-        search_port_type, start_auto, select_instance = self._invoke_main([])
+        search_port_type, start_auto, select_instances = self._invoke_main([])
 
         search_port_type.assert_called_once_with(
             instance_url="https://searx.party",
             enable_bypass=False,
         )
         start_auto.assert_not_called()
-        select_instance.assert_not_called()
+        select_instances.assert_not_called()
 
     def test_auto_defers_selection_to_background_thread(self):
-        search_port_type, start_auto, select_instance = self._invoke_main(
+        search_port_type, start_auto, select_instances = self._invoke_main(
             ["--searxng-url", "auto"],
         )
 
@@ -168,11 +168,12 @@ class AutoSelectionWiringTests(unittest.TestCase):
         start_auto.assert_called_once_with(
             search_port_type.return_value,
             False,
+            top_n=3,
         )
-        select_instance.assert_not_called()
+        select_instances.assert_not_called()
 
     def test_auto_via_env_var_also_defers(self):
-        search_port_type, start_auto, select_instance = self._invoke_main(
+        search_port_type, start_auto, select_instances = self._invoke_main(
             [],
             env={"SEARXNG_URL": "auto"},
         )
@@ -181,8 +182,9 @@ class AutoSelectionWiringTests(unittest.TestCase):
         start_auto.assert_called_once_with(
             search_port_type.return_value,
             False,
+            top_n=3,
         )
-        select_instance.assert_not_called()
+        select_instances.assert_not_called()
 
 
 class AutoSelectionThreadTests(unittest.TestCase):
@@ -192,14 +194,14 @@ class AutoSelectionThreadTests(unittest.TestCase):
         port = MagicMock()
         with patch.object(
             main,
-            "select_instance",
-            return_value="https://picked.example/",
-        ) as select_instance:
+            "select_instances",
+            return_value=["https://picked.example/"],
+        ) as select_instances:
             thread = main._start_auto_select_async(port, enable_bypass=True)
             thread.join(timeout=5)
 
         self.assertFalse(thread.is_alive())
-        select_instance.assert_called_once_with(enable_bypass=True)
+        select_instances.assert_called_once_with(top_n=3, enable_bypass=True)
         port.set_instance_url.assert_called_once_with(
             "https://picked.example/"
         )
@@ -210,7 +212,7 @@ class AutoSelectionThreadTests(unittest.TestCase):
         failure = AutoSelectionError("nothing conforms")
         with patch.object(
             main,
-            "select_instance",
+            "select_instances",
             side_effect=failure,
         ):
             thread = main._start_auto_select_async(port, enable_bypass=False)
@@ -238,12 +240,12 @@ class StdioHandshakeTests(unittest.TestCase):
         stdio_running = threading.Event()
         picked_url = "https://picked.example/"
 
-        def slow_select(enable_bypass=False):
+        def slow_select(enable_bypass=False, top_n=3):
             selection_started.set()
             try:
                 if not release_selection.wait(timeout=5):
                     raise RuntimeError("Test did not release auto selection")
-                return picked_url
+                return [picked_url]
             finally:
                 selection_finished.set()
 
@@ -268,7 +270,7 @@ class StdioHandshakeTests(unittest.TestCase):
                 ["easy-searxng-mcp-server", "--searxng-url", "auto"],
             ),
             patch.object(main.TavilyAdapter, "configure_tavily_adapter"),
-            patch.object(main, "select_instance", side_effect=slow_select),
+            patch.object(main, "select_instances", side_effect=slow_select),
             patch.object(main, "KonnekMCPServer", FakeMCPServer),
             patch.object(
                 main,

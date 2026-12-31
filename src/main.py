@@ -42,10 +42,29 @@ from mcp.types import (
 from searxng_mcp import SearchError, SearchParameters, SearchPort, SearchQuery
 from searxng_mcp import HttpSearchAdapter
 from searxng_mcp.adapters import SearchResult, SearchResultCollection
-from searxng_mcp.auto_select import select_instance
+from searxng_mcp.auto_select import select_instance, select_instances
 
 from common.config import setup_logger
-from tavily.adapter import (
+from unified_search import (
+    router as unified_router,
+    available_providers as unified_available_providers,
+    SearchRequest,
+    ExtractRequest,
+    AnswerRequest,
+    CrawlRequest,
+    MapRequest,
+    VideosRequest,
+    ImagesRequest,
+    PlacesRequest,
+    ResearchRequest,
+    ResearchStatusRequest,
+    HighlightsRequest,
+    NewsRequest,
+    LegalRequest,
+    SearchError as UnifiedSearchError,
+)
+
+from llm_search.adapter import (
     DEFAULT_EMBEDDINGS_DIM,
     DEFAULT_LOCAL_EMBEDDINGS_MODEL,
     SHERPA_ASR_MODEL_REPO,
@@ -132,6 +151,581 @@ WEB_SEARCH_TOOL = Tool(
         "additionalProperties": False,
     },
 )
+
+
+# ---------------------------------------------------------------------------
+# Unified search tool schemas (Tavily / Brave / Exa)
+# ---------------------------------------------------------------------------
+
+UNIFIED_SEARCH_TOOL = Tool(
+    name="unified_search",
+    title="Unified Web Search",
+    description=(
+        "Unified web search across Tavily, Brave Search, and Exa. "
+        "Consolidates Tavily.search, Brave.search, and Exa.search. "
+        "Set provider to force a specific backend; otherwise auto-selects "
+        "from providers with configured API keys (TAVILY_API_KEY, "
+        "BRAVE_API_KEY, EXA_API_KEY)."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Search query string",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["tavily", "brave", "exa", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Maximum number of results (default: 5)",
+            },
+            "time_range": {
+                "type": "string",
+                "enum": ["day", "week", "month", "year", "all"],
+                "description": "Time range filter",
+            },
+            "language": {
+                "type": "string",
+                "description": "Search language code (e.g. 'en')",
+            },
+            "country": {
+                "type": "string",
+                "description": "Country code (e.g. 'US', 'DE')",
+            },
+            "search_depth": {
+                "type": "string",
+                "enum": ["basic", "advanced"],
+                "description": "Tavily search depth (default: basic)",
+            },
+            "search_type": {
+                "type": "string",
+                "enum": ["keyword", "neural", "auto"],
+                "description": "Exa search type (default: auto)",
+            },
+            "include_domains": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Restrict results to these domains",
+            },
+            "exclude_domains": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Exclude these domains",
+            },
+            "include_answer": {
+                "type": "boolean",
+                "description": "Include an AI-generated answer (default: false)",
+            },
+            "include_images": {
+                "type": "boolean",
+                "description": "Include image results (default: false)",
+            },
+            "include_raw_content": {
+                "type": "boolean",
+                "description": "Include full page content (default: false)",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_EXTRACT_TOOL = Tool(
+    name="unified_extract",
+    title="Unified Page Extraction",
+    description=(
+        "Unified page content extraction across Tavily and Exa. "
+        "Consolidates Tavily.extract and Exa.contents. "
+        "Fetches and returns the main content of one or more URLs."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "urls": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "URLs to extract content from (1-20)",
+                "minItems": 1,
+                "maxItems": 20,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["tavily", "exa", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "include_images": {
+                "type": "boolean",
+                "description": "Include images from pages (default: false)",
+            },
+            "include_raw_content": {
+                "type": "boolean",
+                "description": "Include full page content (default: true)",
+            },
+        },
+        "required": ["urls"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_ANSWER_TOOL = Tool(
+    name="unified_answer",
+    title="Unified Question Answering",
+    description=(
+        "Unified question answering with citations across Brave, Exa, and Tavily. "
+        "Consolidates Brave.answers, Exa.answer, and Tavily.include_answer. "
+        "Returns an AI-generated answer with supporting source citations."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Question to answer",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["brave", "exa", "tavily", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "description": "Maximum number of supporting sources (default: 5)",
+            },
+            "language": {
+                "type": "string",
+                "description": "Answer language code",
+            },
+            "country": {
+                "type": "string",
+                "description": "Country code for localized answers",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_CRAWL_TOOL = Tool(
+    name="unified_crawl",
+    title="Unified Web Crawl",
+    description=(
+        "Recursively crawl a website starting from a URL (Tavily only). "
+        "Consolidates Tavily.crawl."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "Starting URL to crawl",
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["tavily", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_depth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "description": "Maximum crawl depth (default: 2)",
+            },
+            "max_breadth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Maximum URLs per depth level (default: 10)",
+            },
+            "include_images": {
+                "type": "boolean",
+                "description": "Include images (default: false)",
+            },
+        },
+        "required": ["url"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_MAP_TOOL = Tool(
+    name="unified_map",
+    title="Unified Site Map",
+    description=(
+        "Map a website's URL structure (Tavily only). "
+        "Consolidates Tavily.map."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "Website URL to map",
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["tavily", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_depth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "description": "Maximum mapping depth (default: 2)",
+            },
+        },
+        "required": ["url"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_VIDEOS_TOOL = Tool(
+    name="unified_videos",
+    title="Unified Video Search",
+    description=(
+        "Unified video search (Brave only). "
+        "Consolidates Brave.videos."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Video search query",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["brave", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Number of results (default: 10)",
+            },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Result offset for pagination (default: 0)",
+            },
+            "country": {
+                "type": "string",
+                "description": "Country code",
+            },
+            "search_lang": {
+                "type": "string",
+                "description": "Search language code",
+            },
+            "freshness": {
+                "type": "string",
+                "description": "Freshness filter (pd, pw, pm, py)",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_IMAGES_TOOL = Tool(
+    name="unified_images",
+    title="Unified Image Search",
+    description=(
+        "Unified image search (Brave only). "
+        "Consolidates Brave.images."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Image search query",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["brave", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Number of results (default: 10)",
+            },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Result offset for pagination (default: 0)",
+            },
+            "country": {
+                "type": "string",
+                "description": "Country code",
+            },
+            "search_lang": {
+                "type": "string",
+                "description": "Search language code",
+            },
+            "safesearch": {
+                "type": "string",
+                "enum": ["off", "moderate", "strict"],
+                "description": "Safe search level (default: moderate)",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_PLACES_TOOL = Tool(
+    name="unified_places",
+    title="Unified Place Search",
+    description=(
+        "Unified place/local search (Brave only). "
+        "Consolidates Brave.places."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Place search query",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["brave", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "latitude": {
+                "type": "number",
+                "description": "Center latitude",
+            },
+            "longitude": {
+                "type": "number",
+                "description": "Center longitude",
+            },
+            "location": {
+                "type": "string",
+                "description": "Location name (e.g. 'San Francisco, CA')",
+            },
+            "radius": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50000,
+                "description": "Search radius in meters (default: 1000)",
+            },
+            "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "description": "Number of results (default: 10)",
+            },
+            "categories": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Place categories",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_RESEARCH_TOOL = Tool(
+    name="unified_research",
+    title="Unified Research Task",
+    description=(
+        "Create an asynchronous multi-step research task (Tavily only). "
+        "Consolidates Tavily.research. Returns a task ID for polling."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Research query",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["tavily", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "description": "Max results per sub-query (default: 5)",
+            },
+            "search_depth": {
+                "type": "string",
+                "enum": ["basic", "advanced"],
+                "description": "Search depth (default: advanced)",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+
+UNIFIED_RESEARCH_STATUS_TOOL = Tool(
+    name="unified_research_status",
+    title="Unified Research Task Status",
+    description=(
+        "Poll the status of an asynchronous research task (Tavily only). "
+        "Consolidates Tavily research task status (GET /research/{task_id}). "
+        "Returns the task status, answer, and results when completed."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "task_id": {
+                "type": "string",
+                "description": "Research task ID returned by unified_research",
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["tavily", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+        },
+        "required": ["task_id"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_HIGHLIGHTS_TOOL = Tool(
+    name="unified_highlights",
+    title="Unified Highlights / LLM Context",
+    description=(
+        "Unified highlights / LLM context across Brave and Exa. "
+        "Consolidates Brave.llm-context (GET /llm/context) and Exa.highlights. "
+        "Returns rich, citation-ready context for a query or URLs."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Search query for context generation",
+            },
+            "urls": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "URLs to generate context for (Brave llm-context)",
+                "maxItems": 20,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["brave", "exa", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "description": "Maximum number of context snippets (default: 5)",
+            },
+            "include_raw_content": {
+                "type": "boolean",
+                "description": "Include full page content for context (default: false)",
+            },
+        },
+        "required": [],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_NEWS_TOOL = Tool(
+    name="unified_news",
+    title="Unified News Search",
+    description=(
+        "Unified news search across Brave and Exa. "
+        "Consolidates Brave.news (GET /news/search) and Exa.news."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "News search query",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["brave", "exa", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Maximum number of results (default: 5)",
+            },
+            "time_range": {
+                "type": "string",
+                "enum": ["day", "week", "month", "year", "all"],
+                "description": "Time range filter",
+            },
+            "language": {
+                "type": "string",
+                "description": "News language code",
+            },
+            "country": {
+                "type": "string",
+                "description": "Country code for localized news",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+UNIFIED_LEGAL_TOOL = Tool(
+    name="unified_legal",
+    title="Unified Legal & Public Records Search",
+    description=(
+        "Unified legal & public records search (Exa only). "
+        "Consolidates Exa legal & public records."
+    ),
+    inputSchema={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Legal records search query",
+                "minLength": 1,
+            },
+            "provider": {
+                "type": "string",
+                "enum": ["exa", "auto"],
+                "description": "Provider to use (default: auto)",
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "description": "Maximum number of results (default: 5)",
+            },
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+)
+
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +837,10 @@ class KonnekMCPServer:
         self._search_port = search_port
         self._server = Server("easy-searxng-mcp-server")
         self._register_handlers()
+    @property
+    def server(self) -> Server:
+        """Return the underlying MCP Server instance."""
+        return self._server
 
     def _register_handlers(self) -> None:
         """Register MCP protocol handlers."""
@@ -251,7 +849,24 @@ class KonnekMCPServer:
             ctx, request: PaginatedRequestParams,
         ) -> ListToolsResult:
             """List available MCP tools."""
-            return ListToolsResult(tools=[WEB_SEARCH_TOOL])
+            return ListToolsResult(
+                tools=[
+                    WEB_SEARCH_TOOL,
+                    UNIFIED_SEARCH_TOOL,
+                    UNIFIED_EXTRACT_TOOL,
+                    UNIFIED_ANSWER_TOOL,
+                    UNIFIED_CRAWL_TOOL,
+                    UNIFIED_MAP_TOOL,
+                    UNIFIED_VIDEOS_TOOL,
+                    UNIFIED_IMAGES_TOOL,
+                    UNIFIED_PLACES_TOOL,
+                    UNIFIED_RESEARCH_TOOL,
+                    UNIFIED_RESEARCH_STATUS_TOOL,
+                    UNIFIED_HIGHLIGHTS_TOOL,
+                    UNIFIED_NEWS_TOOL,
+                    UNIFIED_LEGAL_TOOL,
+                ]
+            )
 
         self._server.add_request_handler(
             "tools/list", PaginatedRequestParams, handle_list_tools
@@ -261,8 +876,43 @@ class KonnekMCPServer:
             ctx, request: CallToolRequestParams,
         ) -> CallToolResult:
             """Handle MCP tool calls."""
-            if request.name != WEB_SEARCH_TOOL.name:
+            if request.name not in (
+                WEB_SEARCH_TOOL.name,
+                UNIFIED_SEARCH_TOOL.name,
+                UNIFIED_EXTRACT_TOOL.name,
+                UNIFIED_ANSWER_TOOL.name,
+                UNIFIED_CRAWL_TOOL.name,
+                UNIFIED_MAP_TOOL.name,
+                UNIFIED_VIDEOS_TOOL.name,
+                UNIFIED_IMAGES_TOOL.name,
+                UNIFIED_PLACES_TOOL.name,
+                UNIFIED_RESEARCH_TOOL.name,
+                UNIFIED_RESEARCH_STATUS_TOOL.name,
+                UNIFIED_HIGHLIGHTS_TOOL.name,
+                UNIFIED_NEWS_TOOL.name,
+                UNIFIED_LEGAL_TOOL.name,
+            ):
                 raise ValueError(f"Unsupported tool: {request.name}")
+
+            # Route unified search/extract/answer/crawl/map/videos/images/places/research
+            # tools to the unified provider router (Tavily / Brave / Exa).
+            unified_tool_names = {
+                UNIFIED_SEARCH_TOOL.name,
+                UNIFIED_EXTRACT_TOOL.name,
+                UNIFIED_ANSWER_TOOL.name,
+                UNIFIED_CRAWL_TOOL.name,
+                UNIFIED_MAP_TOOL.name,
+                UNIFIED_VIDEOS_TOOL.name,
+                UNIFIED_IMAGES_TOOL.name,
+                UNIFIED_PLACES_TOOL.name,
+                UNIFIED_RESEARCH_TOOL.name,
+                UNIFIED_RESEARCH_STATUS_TOOL.name,
+                UNIFIED_HIGHLIGHTS_TOOL.name,
+                UNIFIED_NEWS_TOOL.name,
+                UNIFIED_LEGAL_TOOL.name,
+            }
+            if request.name in unified_tool_names:
+                return await _handle_unified_tool(request.name, arguments)
 
             arguments = request.arguments or {}
             query = arguments.get("query")
@@ -333,6 +983,8 @@ class KonnekMCPServer:
                     ]
                 )
 
+
+
             except SearchError as exc:
                 logger.error("Search execution failed: %s", exc)
                 return CallToolResult(
@@ -344,6 +996,8 @@ class KonnekMCPServer:
                     ],
                     isError=True,
                 )
+
+
             except Exception as exc:  # pylint: disable=broad-except
                 logger.error("Tool execution error: %s", exc, exc_info=True)
                 return CallToolResult(
@@ -360,10 +1014,141 @@ class KonnekMCPServer:
             "tools/call", CallToolRequestParams, handle_call_tool
         )
 
-    @property
-    def server(self) -> Server:
-        """Return the underlying MCP Server instance."""
-        return self._server
+
+
+# ---------------------------------------------------------------------------
+# Unified search tool dispatch
+# ---------------------------------------------------------------------------
+
+async def _handle_unified_tool(
+    name: str, arguments: Dict[str, Any],
+) -> CallToolResult:
+    """Dispatch a unified search tool call to the appropriate provider."""
+    try:
+        if name == UNIFIED_SEARCH_TOOL.name:
+            req = SearchRequest(**arguments)
+            resp = await unified_router.search(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_EXTRACT_TOOL.name:
+            req = ExtractRequest(**arguments)
+            resp = await unified_router.extract(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_ANSWER_TOOL.name:
+            req = AnswerRequest(**arguments)
+            resp = await unified_router.answer(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_CRAWL_TOOL.name:
+            req = CrawlRequest(**arguments)
+            resp = await unified_router.crawl(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_MAP_TOOL.name:
+            req = MapRequest(**arguments)
+            resp = await unified_router.map(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_VIDEOS_TOOL.name:
+            req = VideosRequest(**arguments)
+            resp = await unified_router.videos(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_IMAGES_TOOL.name:
+            req = ImagesRequest(**arguments)
+            resp = await unified_router.images(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_PLACES_TOOL.name:
+            req = PlacesRequest(**arguments)
+            resp = await unified_router.places(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_RESEARCH_TOOL.name:
+            req = ResearchRequest(**arguments)
+            resp = await unified_router.research(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_RESEARCH_STATUS_TOOL.name:
+            req = ResearchStatusRequest(**arguments)
+            resp = await unified_router.research_status(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_HIGHLIGHTS_TOOL.name:
+            req = HighlightsRequest(**arguments)
+            resp = await unified_router.highlights(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_NEWS_TOOL.name:
+            req = NewsRequest(**arguments)
+            resp = await unified_router.news(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        if name == UNIFIED_LEGAL_TOOL.name:
+            req = LegalRequest(**arguments)
+            resp = await unified_router.legal(req)
+            return CallToolResult(
+                content=[TextContent(type="text", text=resp.model_dump_json(indent=2))]
+            )
+
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=f"Error: Unknown unified tool: {name}",
+                )
+            ],
+            isError=True,
+        )
+
+    except UnifiedSearchError as exc:
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=f"Search error ({exc.provider or 'unknown'}): {exc.message}",
+                )
+            ],
+            isError=True,
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.error("Unified tool execution error: %s", exc, exc_info=True)
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=f"Unified search failed: {str(exc)}",
+                )
+            ],
+            isError=True,
+        )
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +1276,7 @@ def _start_embedded_searxng_async(
 
 
 def _start_auto_select_async(
-    search_port: KonnekSearchPort, enable_bypass: bool
+    search_port: KonnekSearchPort, enable_bypass: bool, top_n: int = 3
 ) -> threading.Thread:
     """Resolve ``--searxng-url auto`` without delaying MCP transport startup.
 
@@ -502,17 +1287,27 @@ def _start_auto_select_async(
     early searches wait on the deferred search port. A failed selection is
     surfaced as a SearchError on the first search instead of exiting
     before the MCP client has connected.
+
+    ``top_n`` instances are resolved so the unified router can build a
+    fallback / load-balancing pool; the single best instance is still bound
+    to the (legacy) single-instance search port.
     """
 
     def _resolve_auto():
         try:
-            instance_url = select_instance(enable_bypass=enable_bypass)
+            urls = select_instances(
+                top_n=top_n, enable_bypass=enable_bypass)
         except Exception as exc:  # pylint: disable=broad-except
             logger.error("SearXNG auto-selection failed: %s", exc)
             search_port.set_startup_error(exc)
         else:
-            logger.info("Auto-selected SearXNG instance: %s", instance_url)
+            instance_url = urls[0] if urls else "https://searx.party"
+            logger.info(
+                "Auto-selected %d SearXNG instance(s): %s",
+                len(urls), ", ".join(urls),
+            )
             search_port.set_instance_url(instance_url)
+            unified_router.configure_searxng_pool(urls, top_n)
 
     thread = threading.Thread(
         target=_resolve_auto,
@@ -631,6 +1426,17 @@ def main() -> None:
         "(11888) first, then the best instance from https://searx.space/ "
         "matching this machine's region, quality grade, and latency "
         "(respects --enable-bypass).",
+    )
+    parser.add_argument(
+        "--searxng-top-n",
+        type=int,
+        default=None,
+        help="Maximum number of SearXNG instances in the fallback and "
+        "load-balancing pool (default: 3, or the SEARXNG_TOP_N environment "
+        "variable). Only applies when SEARXNG_URL lists multiple instances "
+        "or in auto-select mode. Queries are round-robined across the pool "
+        "and failed instances are skipped on HTTP 429 / bot-limiter / "
+        "service-denial errors.",
     )
     parser.add_argument(
         "--sxng-port",
@@ -841,6 +1647,16 @@ def main() -> None:
     # MCP transport starts (see _start_auto_select_async) so the handshake
     # never waits on registry fetches and instance probing.
     searxng_url_auto = False
+    # Maximum number of SearXNG instances in the fallback / load-balancing
+    # pool. CLI option overrides the environment variable (default: 3).
+    top_n = args.searxng_top_n
+    if top_n is None:
+        try:
+            top_n = int(os.getenv("SEARXNG_TOP_N", "3"))
+        except (TypeError, ValueError):
+            top_n = 3
+    top_n = max(1, top_n)
+
     if args.embedded:
         searxng_url = f"http://{args.sxng_host}:{args.sxng_port}"
     else:
@@ -849,15 +1665,17 @@ def main() -> None:
             or os.getenv("SEARXNG_URL")
             or ""
         )
+        url_list = [u.strip() for u in requested_url.split(",") if u.strip()]
         if requested_url.strip().lower() == "auto":
             searxng_url_auto = True
             searxng_url = None  # Resolved by the background thread.
-        elif args.searxng_url:
-            searxng_url = args.searxng_url
-        elif os.getenv("SEARXNG_URL"):
-            searxng_url = os.getenv("SEARXNG_URL")
+        elif url_list:
+            pool = url_list[:top_n]
+            unified_router.configure_searxng_pool(pool, top_n)
+            searxng_url = pool[0]
         else:
             searxng_url = "https://searx.party"
+            unified_router.configure_searxng_pool([searxng_url], top_n)
 
     # Configure Tavily adapter
     TavilyAdapter.configure_tavily_adapter(
@@ -895,6 +1713,7 @@ def main() -> None:
         _start_auto_select_async(
             search_port,
             args.enable_bypass,
+            top_n=top_n,
         )
     else:
         search_port = KonnekSearchPort(

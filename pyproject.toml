@@ -66,6 +66,11 @@ embeddings = [
     "transformers>=4.46,<4.47; python_version < '3.9'",
     "transformers>=4.46,<5; python_version >= '3.9'",
 ]
+llm = [
+    "ctranslate2>=4.5,<5",
+    "huggingface-hub>=0.26",
+    "sentencepiece>=0.2,<1",
+]
 xberg = [
     "xberg",
 ]

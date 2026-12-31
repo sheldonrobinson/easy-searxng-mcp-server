@@ -14,7 +14,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import main  # noqa: E402
-import tavily.adapter as adapter  # noqa: E402
+import llm_search.adapter as adapter  # noqa: E402
 from searxng_mcp.adapters import SearchResult, SearchResultCollection  # noqa: E402
 from searxng_mcp.client import SearchParameters, SearchQuery  # noqa: E402
 from shared.types import TavilyResponse, TavilyResult  # noqa: E402
