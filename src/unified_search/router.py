@@ -153,6 +153,24 @@ class ProviderRouter:
         """
         self._searxng_pool_urls = [u.strip() for u in urls if u.strip()] or None
         self._searxng_top_n = max(1, int(top_n))
+        # Invalidate any cached SearXNG provider built before the pool
+        # was configured (e.g. at import/startup) so the next call
+        # builds one over the new pool. Close it if a loop is running.
+        old = self._instances.pop(SearchProvider.SEARXNG, None)
+        if old is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                loop.create_task(self._close_provider(old))
+
+    @staticmethod
+    async def _close_provider(inst: BaseProvider) -> None:
+        try:
+            await inst.close()
+        except Exception:
+            pass
 
     async def _get_provider(self, provider: SearchProvider) -> BaseProvider:
         if provider in self._instances:
