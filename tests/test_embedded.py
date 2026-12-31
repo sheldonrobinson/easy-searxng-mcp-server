@@ -21,7 +21,7 @@ class EmbeddedSearXNGSettingsTests(unittest.TestCase):
     def _invoke_main(self, argv):
         with (
             patch.object(main.sys, "argv", argv),
-            patch.object(main.TavilyAdapter, "configure_tavily_adapter"),
+            patch.object(main.SearXAdapter, "configure_searx_adapter"),
             patch.object(main, "_start_embedded_searxng_async") as start_embedded,
             patch.object(main, "KonnekSearchPort") as search_port_type,
             patch.object(main, "KonnekMCPServer"),
@@ -145,7 +145,7 @@ class EmbeddedSearXNGSettingsTests(unittest.TestCase):
                 "argv",
                 ["easy-searxng-mcp-server", "--embedded"],
             ),
-            patch.object(main.TavilyAdapter, "configure_tavily_adapter"),
+            patch.object(main.SearXAdapter, "configure_searx_adapter"),
             patch.object(main, "_start_embedded_searxng", side_effect=slow_start),
             patch.object(main, "KonnekMCPServer", FakeMCPServer),
             patch.object(main, "stdio_server", return_value=FakeStdio()),

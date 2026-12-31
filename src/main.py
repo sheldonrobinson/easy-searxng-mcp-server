@@ -72,8 +72,8 @@ from llm_search.adapter import (
     SHERPA_DIAR_EMBEDDING_REPO,
     SHERPA_DIAR_SEGMENTATION_FILE,
     SHERPA_DIAR_SEGMENTATION_REPO,
-    TavilyAdapter,
-    TavilyAdapterConfig,
+    SearXAdapter,
+    SearXAdapterConfig,
 )
 
 
@@ -777,7 +777,7 @@ class KonnekSearchPort(SearchPort):
     ):
         adapter = await self._get_adapter()
         result = await adapter.search(query, parameters)
-        config = TavilyAdapter.get_tavily_config()
+        config = SearXAdapter.get_searx_config()
         if (
             not result.results
             or config is None
@@ -793,7 +793,7 @@ class KonnekSearchPort(SearchPort):
             }
             for item in result.results
         ]
-        reranked = await TavilyAdapter.crawl(
+        reranked = await SearXAdapter.crawl(
             search_results=raw_results,
             query=query.text,
             max_results=parameters.max_results,
@@ -1678,8 +1678,8 @@ def main() -> None:
             unified_router.configure_searxng_pool([searxng_url], top_n)
 
     # Configure Tavily adapter
-    TavilyAdapter.configure_tavily_adapter(
-        tavily_config=TavilyAdapterConfig(
+    SearXAdapter.configure_searx_adapter(
+        searx_config=SearXAdapterConfig(
             settings=None,
             smart=args.smart,
             embeddings_url=embeddings_url,

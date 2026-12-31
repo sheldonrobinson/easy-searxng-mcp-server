@@ -70,10 +70,10 @@ from ..types import (
 # Import the LLM search adapter (SearXNG backend) lazily to avoid
 # pulling in the onnxruntime stack at module load time.
 try:
-    from llm_search.adapter import TavilyAdapter, HttpSearchAdapter, SearchParameters, SearchQuery
+    from llm_search.adapter import SearXAdapter, HttpSearchAdapter, SearchParameters, SearchQuery
     _LLM_SEARCH_AVAILABLE = True
 except ImportError:  # pragma: no cover - optional dependency
-    TavilyAdapter = None
+    SearXAdapter = None
     HttpSearchAdapter = None
     SearchParameters = None
     SearchQuery = None
@@ -189,13 +189,13 @@ class SearxProvider(BaseProvider):
             urls = ["https://searx.party"]
         self._pool_urls: List[str] = urls[:top_n]
         self.instance_url = self._pool_urls[0]  # primary / legacy field
-        self._adapters: Dict[str, TavilyAdapter] = {}
+        self._adapters: Dict[str, SearXAdapter] = {}
         self._failed_until: Dict[str, float] = {}
         self._rr_index = 0
         self._lock = asyncio.Lock()
-        self._adapter: Optional[TavilyAdapter] = None  # legacy, unused
+        self._adapter: Optional[SearXAdapter] = None  # legacy, unused
 
-    async def _pick_adapter(self) -> tuple[str, TavilyAdapter]:
+    async def _pick_adapter(self) -> tuple[str, SearXAdapter]:
         """Round-robin pick a healthy pool member and its adapter.
 
         Members in cooldown (recently rate-limited / blocked) are skipped;
@@ -221,7 +221,7 @@ class SearxProvider(BaseProvider):
             url = self._pool_urls[self._rr_index % n]
             self._rr_index += 1
         if url not in self._adapters:
-            self._adapters[url] = TavilyAdapter(instance_url=url)
+            self._adapters[url] = SearXAdapter(instance_url=url)
         return url, self._adapters[url]
 
     def _mark_failed(self, url: str) -> None:

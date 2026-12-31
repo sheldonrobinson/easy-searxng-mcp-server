@@ -7,8 +7,8 @@ when Tavily/Brave/Exa API keys are not configured.
 """
 
 from .adapter import (
-    TavilyAdapter,
-    TavilyAdapterConfig,
+    SearXAdapter,
+    SearXAdapterConfig,
     DEFAULT_EMBEDDINGS_DIM,
     DEFAULT_LOCAL_EMBEDDINGS_MODEL,
     SHERPA_ASR_MODEL_REPO,
@@ -19,8 +19,8 @@ from .adapter import (
 )
 
 __all__ = [
-    "TavilyAdapter",
-    "TavilyAdapterConfig",
+    "SearXAdapter",
+    "SearXAdapterConfig",
     "DEFAULT_EMBEDDINGS_DIM",
     "DEFAULT_LOCAL_EMBEDDINGS_MODEL",
     "SHERPA_ASR_MODEL_REPO",

@@ -113,7 +113,7 @@ class AutoSelectionWiringTests(unittest.TestCase):
                 )
             )
             stack.enter_context(
-                patch.object(main.TavilyAdapter, "configure_tavily_adapter")
+                patch.object(main.SearXAdapter, "configure_searx_adapter")
             )
             stack.enter_context(
                 patch.object(
@@ -269,7 +269,7 @@ class StdioHandshakeTests(unittest.TestCase):
                 "argv",
                 ["easy-searxng-mcp-server", "--searxng-url", "auto"],
             ),
-            patch.object(main.TavilyAdapter, "configure_tavily_adapter"),
+            patch.object(main.SearXAdapter, "configure_searx_adapter"),
             patch.object(main, "select_instances", side_effect=slow_select),
             patch.object(main, "KonnekMCPServer", FakeMCPServer),
             patch.object(
@@ -313,7 +313,7 @@ class StdioHandshakeTests(unittest.TestCase):
                 ["easy-searxng-mcp-server",
                  "--searxng-url", "https://example.org/"],
             ),
-            patch.object(main.TavilyAdapter, "configure_tavily_adapter"),
+            patch.object(main.SearXAdapter, "configure_searx_adapter"),
             patch.object(main, "KonnekMCPServer", PipeErrorMCPServer),
             patch.object(
                 main,

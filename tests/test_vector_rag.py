@@ -355,7 +355,7 @@ class VectorRAGLocalTests(IsolatedAsyncioTestCase):
             ]
         )
         with patch.object(adapter, "_VectorRAG", return_value=rag) as rag_type:
-            response = await adapter.TavilyAdapter.crawl(
+            response = await adapter.SearXAdapter.crawl(
                 search_results=[
                     {
                         "url": "https://example.test/result",
@@ -384,7 +384,7 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
             ),
             patch.dict(os.environ, environment, clear=True),
             patch.object(
-                main.TavilyAdapter, "configure_tavily_adapter"
+                main.SearXAdapter, "configure_searx_adapter"
             ) as configure,
             patch.object(main, "KonnekSearchPort"),
             patch.object(main, "KonnekMCPServer"),
@@ -395,7 +395,7 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
             ),
         ):
             main.main()
-        return configure.call_args.kwargs["tavily_config"]
+        return configure.call_args.kwargs["searx_config"]
 
     async def test_smart_cli_defaults_to_local_model_and_384_dimensions(self):
         config = self.invoke_main(["--smart"], {})
@@ -439,17 +439,17 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
                 )
             ]
         )
-        config = adapter.TavilyAdapterConfig(
+        config = adapter.SearXAdapterConfig(
             smart=True,
             embeddings_model="org/local-ct2-model",
             embeddings_dim=384,
         )
-        adapter.TavilyAdapter.configure_tavily_adapter(config)
+        adapter.SearXAdapter.configure_searx_adapter(config)
         try:
             with (
                 patch.object(main, "HttpSearchAdapter", return_value=http_adapter),
                 patch.object(
-                    adapter.TavilyAdapter,
+                    adapter.SearXAdapter,
                     "crawl",
                     new=AsyncMock(return_value=reranked),
                 ) as crawl,
@@ -459,8 +459,8 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
                     SearchQuery("query"), SearchParameters(max_results=2)
                 )
         finally:
-            adapter.TavilyAdapter.configure_tavily_adapter(
-                adapter.TavilyAdapterConfig()
+            adapter.SearXAdapter.configure_searx_adapter(
+                adapter.SearXAdapterConfig()
             )
 
         self.assertEqual(

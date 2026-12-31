@@ -83,7 +83,7 @@ class FakeStreamInfo:
         self.url = url
 
 
-class TavilyAdapterImportTests(unittest.TestCase):
+class SearXAdapterImportTests(unittest.TestCase):
     def test_aiohttp_is_bound_for_annotations_and_runtime_use(self):
         self.assertIs(adapter.aiohttp, aiohttp)
 
@@ -92,7 +92,7 @@ class CrawledContentTests(IsolatedAsyncioTestCase):
     @staticmethod
     async def fetch(body, content_type, include_raw=False, content_length=2500):
         session = FakeSession(FakeResponse(body, content_type))
-        return await adapter.TavilyAdapter._fetch_raw_content(
+        return await adapter.SearXAdapter._fetch_raw_content(
             session,
             "https://example.test/page",
             include_raw,
@@ -1105,7 +1105,7 @@ class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
             adapter._YouTubeTranscript, "get_transcript"
         ) as mock_get:
             mock_get.return_value = "### YouTube Transcript:\nHello video"
-            content = await adapter.TavilyAdapter._convert_with_xberg(
+            content = await adapter.SearXAdapter._convert_with_xberg(
                 b"<html>...</html>",
                 "text/html",
                 "utf-8",
@@ -1119,7 +1119,7 @@ class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
             adapter._DailymotionTranscript, "get_transcript"
         ) as mock_get:
             mock_get.return_value = "### Dailymotion Transcript:\nHello video"
-            content = await adapter.TavilyAdapter._convert_with_xberg(
+            content = await adapter.SearXAdapter._convert_with_xberg(
                 b"<html>...</html>",
                 "text/html",
                 "utf-8",
@@ -1138,7 +1138,7 @@ class ConvertWithXbergRoutingTests(IsolatedAsyncioTestCase):
             patch.object(adapter, "ExtractInput", Mock()),
             patch.object(adapter, "ExtractionConfig", Mock()),
         ):
-            content = await adapter.TavilyAdapter._convert_with_xberg(
+            content = await adapter.SearXAdapter._convert_with_xberg(
                 document, "application/pdf", "utf-8", "https://example.test/file.pdf"
             )
 

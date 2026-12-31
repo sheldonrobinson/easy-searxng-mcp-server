@@ -182,8 +182,8 @@ DEFAULT_LOCAL_EMBEDDINGS_MODEL = (
 )
 
 
-class TavilyAdapterConfig(BaseModel):
-    """Configuration loader for Tavily adapter."""
+class SearXAdapterConfig(BaseModel):
+    """Configuration loader for SearX adapter."""
 
     timeout: Optional[int] = 10
     user_agent: Optional[str] = "Mozilla/5.0 (compatible; SearchBot/1.0)"
@@ -197,7 +197,7 @@ class TavilyAdapterConfig(BaseModel):
     rerank_top_k: Optional[int] = 5
 
 
-def _get_embedding_settings(cfg: TavilyAdapterConfig) -> Dict[str, Any]:
+def _get_embedding_settings(cfg: SearXAdapterConfig) -> Dict[str, Any]:
     """Resolve embedding settings without enabling reranking implicitly."""
     embeddings_url = cfg.embeddings_url or os.getenv("EMBEDDINGS_URL")
     embeddings_model = cfg.embeddings_model or os.getenv("EMBEDDINGS_MODEL")
@@ -227,9 +227,9 @@ def _get_embedding_settings(cfg: TavilyAdapterConfig) -> Dict[str, Any]:
     }
 
 
-def get_tavily_config(
-    cfg: TavilyAdapterConfig = TavilyAdapterConfig(),
-) -> TavilyAdapterConfig:
+def load_searx_config(
+    cfg: SearXAdapterConfig = SearXAdapterConfig(),
+) -> SearXAdapterConfig:
     """Load configuration from unified YAML file."""
     default_settings = (
         Path(__file__).parent / "settings" / "tavily_defaults.yml"
@@ -242,7 +242,7 @@ def get_tavily_config(
             app_settings = (
                 settings["crawler"] if settings.get("crawler") else defaults["crawler"]
             )
-            return TavilyAdapterConfig(
+            return SearXAdapterConfig(
                 timeout=int(
                     cfg.timeout if cfg.timeout else app_settings["timeout"]
                 ),
@@ -253,7 +253,7 @@ def get_tavily_config(
                 **_get_embedding_settings(cfg),
             )
 
-    return TavilyAdapterConfig(
+    return SearXAdapterConfig(
         timeout=int(os.getenv("TAVILY_TIMEOUT", str(cfg.timeout))),
         user_agent=str(
             os.getenv("TAVILY_USER_AGENT", cfg.user_agent or "")
@@ -1716,23 +1716,23 @@ class _VectorRAG:
         return result
 
 
-class TavilyAdapter:
+class SearXAdapter:
     """Tavily-compatible adapter that uses SearXNG as backend.
 
     Each instance maintains its own configuration, making it safe for
     concurrent use by multiple MCP server instances. Use
-    ``configure_tavily_adapter`` / ``get_tavily_adapter`` for the
+    ``configure_searx_adapter`` / ``get_searx_adapter`` for the
     shared (singleton) access pattern, or instantiate directly for
     isolated per-session adapters.
     """
 
-    _shared_config: Optional[TavilyAdapterConfig] = None
+    _shared_config: Optional[SearXAdapterConfig] = None
 
     def __init__(
         self,
         api_key: str = "",
         search_func: Optional[Any] = None,
-        config: Optional[TavilyAdapterConfig] = None,
+        config: Optional[SearXAdapterConfig] = None,
         instance_url: Optional[str] = None,
     ):
         self.api_key = api_key  # Not used, but kept for compatibility
@@ -1894,7 +1894,7 @@ class TavilyAdapter:
                         text = ""
 
                 if not text:
-                    text = await TavilyAdapter._convert_with_xberg(
+                    text = await SearXAdapter._convert_with_xberg(
                         body, media_type, encoding, url
                     )
 
@@ -1972,7 +1972,7 @@ class TavilyAdapter:
             ]
             async with aiohttp.ClientSession() as scrape_session:
                 tasks = [
-                    TavilyAdapter._fetch_raw_content(
+                    SearXAdapter._fetch_raw_content(
                         scrape_session, url, include_raw_content, content_length,
                         timeout, user_agent,
                     )
@@ -2268,16 +2268,16 @@ class TavilyAdapter:
         }
 
     @classmethod
-    def configure_tavily_adapter(
+    def configure_searx_adapter(
         cls,
-        tavily_config: TavilyAdapterConfig,
+        searx_config: SearXAdapterConfig,
     ) -> None:
-        cls._shared_config = tavily_config
+        cls._shared_config = searx_config
 
     @classmethod
-    def get_tavily_adapter(cls) -> "TavilyAdapter":
+    def get_searx_adapter(cls) -> "SearXAdapter":
         return cls(config=cls._shared_config)
 
     @classmethod
-    def get_tavily_config(cls) -> Optional[TavilyAdapterConfig]:
+    def get_searx_config(cls) -> Optional[SearXAdapterConfig]:
         return cls._shared_config
