@@ -339,6 +339,59 @@ class VectorRAGLocalTests(IsolatedAsyncioTestCase):
         ):
             await rag._embed(["document"])
 
+    async def test_local_matryoshka_truncates_to_configured_dim(self):
+        """A model whose embedding is larger than EMBEDDINGS_DIM is
+        truncated to the first dims and renormalized (Matryoshka-style)
+        instead of raising."""
+        tokenizer = FakeTokenizer([[101, 102]])
+        hidden = np.array(
+            [[[3.0, 4.0, 5.0, 6.0]]],
+            dtype=np.float32,
+        )
+        encoder = Mock()
+        encoder.forward_batch.return_value = SimpleNamespace(
+            last_hidden_state=hidden
+        )
+        modules, _, _ = self.local_modules(
+            "C:/models/granite", encoder, tokenizer
+        )
+        rag = adapter._VectorRAG(
+            embeddings_url=None,
+            model="jncraton/granite-embedding-125m-english-ct2-int8",
+            dim=2,
+        )
+        with patch.dict(sys.modules, modules):
+            vectors = await rag._embed(["document"])
+
+        np.testing.assert_allclose(
+            vectors[0], [3 / 5, 4 / 5], rtol=1e-5
+        )
+
+    async def test_local_dim_larger_than_model_still_raises(self):
+        """EMBEDDINGS_DIM greater than the model output still raises."""
+        tokenizer = FakeTokenizer([[101, 102]])
+        hidden = np.array(
+            [[[1.0, 2.0]]],
+            dtype=np.float32,
+        )
+        encoder = Mock()
+        encoder.forward_batch.return_value = SimpleNamespace(
+            last_hidden_state=hidden
+        )
+        modules, _, _ = self.local_modules(
+            "C:/models/granite", encoder, tokenizer
+        )
+        rag = adapter._VectorRAG(
+            embeddings_url=None,
+            model="jncraton/granite-embedding-125m-english-ct2-int8",
+            dim=384,
+        )
+        with (
+            patch.dict(sys.modules, modules),
+            self.assertRaisesRegex(RuntimeError, "EMBEDDINGS_DIM=384"),
+        ):
+            await rag._embed(["document"])
+
     async def test_smart_crawl_constructs_local_rag_without_a_url(self):
         rag = Mock()
         rag.__aenter__ = AsyncMock(return_value=rag)

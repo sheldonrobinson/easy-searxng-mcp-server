@@ -1594,12 +1594,20 @@ class _VectorRAG:
         norms = np.linalg.norm(pooled, axis=1, keepdims=True)
         vectors = pooled / np.maximum(norms, 1e-12)
         actual_dim = int(vectors.shape[-1])
-        if self._dim > 0 and actual_dim != self._dim:
+        if self._dim > 0 and actual_dim < self._dim:
             raise RuntimeError(
                 f"Local embedding dimension mismatch: EMBEDDINGS_DIM={self._dim}, "
                 f"but model {self._model!r} produced actual dimension {actual_dim}. "
-                "Set EMBEDDINGS_DIM to the model's output dimension."
+                "Set EMBEDDINGS_DIM to at most the model's output dimension."
             )
+        if self._dim > 0 and actual_dim > self._dim:
+            # Matryoshka embeddings: the first self._dim components of each
+            # embedding vector are themselves a valid lower-dimensional
+            # embedding, so keep the prefix (NOT np.resize/ndarray.resize,
+            # which reshuffle rows) and renormalize to unit length.
+            vectors = vectors[:, : self._dim]
+            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+            vectors = vectors / np.maximum(norms, 1e-12)
         return vectors.tolist()
 
     async def _embed_remote(self, texts: List[str]) -> List[List[float]]:
