@@ -435,10 +435,10 @@ def _live_diar_assets_ready():
         return (
             asr_cls._find_model_files(asr_cls().BUNDLED_MODEL_DIR) is not None
             and asr_cls._find_diar_model_files(
-                asr_cls().BUNDLED_DIAR_SEGMENTATION_DIR
+                asr_cls().BUNDLED_DIARIZE_SEGMENTATION_DIR
             ) is not None
             and asr_cls._find_diar_embedding_file(
-                asr_cls().BUNDLED_DIAR_EMBEDDING_DIR
+                asr_cls().BUNDLED_DIARIZE_EMBEDDING_DIR
             ) is not None
             and (root / ".tmp" / "1-two-speakers-en.wav").is_file()
         )
@@ -455,8 +455,8 @@ class DiarizationTests(unittest.TestCase):
     DIAR_ENV_KEYS = (
         "SHERPA_ASR_DIARIZE",
         "SHERPA_ASR_NUM_SPEAKERS",
-        "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
-        "SHERPA_ASR_DIAR_EMBEDDING_MODEL",
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL",
+        "SHERPA_ASR_DIARIZE_EMBEDDING_MODEL",
     )
 
     def _clear_diar_env(self):
@@ -630,7 +630,7 @@ class DiarizationTests(unittest.TestCase):
             other = Path(tmp) / "wespeaker_en_voxceleb_CAM++.onnx"
             other.write_bytes(b"x")
             self.assertEqual(find(tmp), str(other))
-            exact = Path(tmp) / adapter.SHERPA_DIAR_EMBEDDING_FILE
+            exact = Path(tmp) / adapter.SHERPA_DIARIZE_EMBEDDING_FILE
             exact.write_bytes(b"x")
             self.assertEqual(find(tmp), str(exact))
         self.assertIsNone(find("Z:/definitely/missing/dir"))
@@ -847,14 +847,14 @@ class ModelConfigTests(unittest.TestCase):
     MODEL_ENV_KEYS = (
         "SHERPA_ASR_MODEL_REPO",
         "SHERPA_ASR_MODEL_DIR",
-        "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
-        "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
-        "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
-        "SHERPA_ASR_DIAR_SEGMENTATION_FILE",
-        "SHERPA_ASR_DIAR_EMBEDDING_MODEL",
-        "SHERPA_ASR_DIAR_EMBEDDING_DIR",
-        "SHERPA_ASR_DIAR_EMBEDDING_REPO",
-        "SHERPA_ASR_DIAR_EMBEDDING_FILE",
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL",
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_DIR",
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO",
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE",
+        "SHERPA_ASR_DIARIZE_EMBEDDING_MODEL",
+        "SHERPA_ASR_DIARIZE_EMBEDDING_DIR",
+        "SHERPA_ASR_DIARIZE_EMBEDDING_REPO",
+        "SHERPA_ASR_DIARIZE_EMBEDDING_FILE",
     )
 
     def _clear_model_env(self):
@@ -914,27 +914,27 @@ class ModelConfigTests(unittest.TestCase):
         with self._clear_model_env():
             self.assertEqual(
                 adapter._diar_segmentation_repo(),
-                adapter.SHERPA_DIAR_SEGMENTATION_REPO,
+                adapter.SHERPA_DIARIZE_SEGMENTATION_REPO,
             )
             self.assertEqual(
                 adapter._diar_segmentation_file(),
-                adapter.SHERPA_DIAR_SEGMENTATION_FILE,
+                adapter.SHERPA_DIARIZE_SEGMENTATION_FILE,
             )
             self.assertEqual(
                 adapter._diar_embedding_repo(),
-                adapter.SHERPA_DIAR_EMBEDDING_REPO,
+                adapter.SHERPA_DIARIZE_EMBEDDING_REPO,
             )
             self.assertEqual(
                 adapter._diar_embedding_file(),
-                adapter.SHERPA_DIAR_EMBEDDING_FILE,
+                adapter.SHERPA_DIARIZE_EMBEDDING_FILE,
             )
             with patch.dict(
                 os.environ,
                 {
-                    "SHERPA_ASR_DIAR_SEGMENTATION_REPO": "owner/seg",
-                    "SHERPA_ASR_DIAR_SEGMENTATION_FILE": "custom-seg.onnx",
-                    "SHERPA_ASR_DIAR_EMBEDDING_REPO": "owner/emb",
-                    "SHERPA_ASR_DIAR_EMBEDDING_FILE": "custom-emb.onnx",
+                    "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO": "owner/seg",
+                    "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE": "custom-seg.onnx",
+                    "SHERPA_ASR_DIARIZE_EMBEDDING_REPO": "owner/emb",
+                    "SHERPA_ASR_DIARIZE_EMBEDDING_FILE": "custom-emb.onnx",
                 },
             ):
                 self.assertEqual(adapter._diar_segmentation_repo(), "owner/seg")
@@ -953,14 +953,14 @@ class ModelConfigTests(unittest.TestCase):
             cls = adapter._SherpaOnnxASR
             asr = cls()
             self.assertEqual(
-                asr._diar_segmentation_dir, cls.BUNDLED_DIAR_SEGMENTATION_DIR
+                asr._diar_segmentation_dir, cls.BUNDLED_DIARIZE_SEGMENTATION_DIR
             )
             self.assertEqual(
-                asr._diar_embedding_dir, cls.BUNDLED_DIAR_EMBEDDING_DIR
+                asr._diar_embedding_dir, cls.BUNDLED_DIARIZE_EMBEDDING_DIR
             )
             with patch.dict(
                 os.environ,
-                {"SHERPA_ASR_DIAR_EMBEDDING_REPO": "owner/custom-emb"},
+                {"SHERPA_ASR_DIARIZE_EMBEDDING_REPO": "owner/custom-emb"},
             ):
                 asr2 = cls()
                 self.assertTrue(
@@ -971,11 +971,11 @@ class ModelConfigTests(unittest.TestCase):
                 # the other model's dir is unaffected
                 self.assertEqual(
                     asr2._diar_segmentation_dir,
-                    cls.BUNDLED_DIAR_SEGMENTATION_DIR,
+                    cls.BUNDLED_DIARIZE_SEGMENTATION_DIR,
                 )
                 with patch.dict(
                     os.environ,
-                    {"SHERPA_ASR_DIAR_EMBEDDING_DIR": "F:/custom/emb"},
+                    {"SHERPA_ASR_DIARIZE_EMBEDDING_DIR": "F:/custom/emb"},
                 ):
                     self.assertEqual(
                         cls()._diar_embedding_dir, "F:/custom/emb"
@@ -996,8 +996,8 @@ class ModelConfigTests(unittest.TestCase):
                 with patch.dict(
                     os.environ,
                     {
-                        "SHERPA_ASR_DIAR_SEGMENTATION_FILE": "custom-seg.onnx",
-                        "SHERPA_ASR_DIAR_EMBEDDING_FILE": "custom-emb.onnx",
+                        "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE": "custom-seg.onnx",
+                        "SHERPA_ASR_DIARIZE_EMBEDDING_FILE": "custom-emb.onnx",
                     },
                 ):
                     self.assertEqual(find_seg(tmp), str(seg))
@@ -1086,10 +1086,10 @@ class ModelConfigTests(unittest.TestCase):
                 ), patch.dict(
                     os.environ,
                     {
-                        "SHERPA_ASR_DIAR_SEGMENTATION_REPO": "owner/seg",
-                        "SHERPA_ASR_DIAR_SEGMENTATION_FILE": "seg.onnx",
-                        "SHERPA_ASR_DIAR_EMBEDDING_REPO": "owner/emb",
-                        "SHERPA_ASR_DIAR_EMBEDDING_FILE": "emb.onnx",
+                        "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO": "owner/seg",
+                        "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE": "seg.onnx",
+                        "SHERPA_ASR_DIARIZE_EMBEDDING_REPO": "owner/emb",
+                        "SHERPA_ASR_DIARIZE_EMBEDDING_FILE": "emb.onnx",
                     },
                 ):
                     result = asr._download_diar_models()
@@ -1137,7 +1137,7 @@ class ModelConfigTests(unittest.TestCase):
                 # a local embedding path skips that download
                 with patch.dict(
                     os.environ,
-                    {"SHERPA_ASR_DIAR_EMBEDDING_MODEL": "F:/local/emb.onnx"},
+                    {"SHERPA_ASR_DIARIZE_EMBEDDING_MODEL": "F:/local/emb.onnx"},
                 ):
                     self.assertEqual(
                         asr._resolve_diar_model_files(),

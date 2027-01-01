@@ -58,6 +58,14 @@ Search, and Brave Search.
 
   local CTranslate2 Hugging Face models or OpenAI-compatible embeddings.
 
+- **OpenAI Inference Provider**: LLM-assisted features (crawl, map, research,
+
+  highlights, legal) use OpenAI Chat Completions (default model
+
+  `gpt-6-luna`) when `OPENAI_API_KEY` is set and usable, otherwise the local
+
+  CTranslate2 model; see `INFERENCE_PROVIDER`.
+
 - **Embedded SearXNG**: Optional embedded local SearXNG web app via
 
   `--embedded` — starts SearXNG in-process (background thread) and connects
@@ -203,17 +211,23 @@ cd <path-to-source>
 | `--sxng-host` | Host for embedded SearXNG server (default: 127.0.0.1). |
 
 | `--profile` | Select a preset profile (lite/pro/ultra) that configures embedding, ASR, diarization, and inference models together. Default: lite. Overrides individual model options and env vars. |
-| `--inference-model-repo` | Hugging Face repo of the inference LLM model (env: INFERENCE_MODEL_REPO). The selected profile sets the repo (lite: jncraton/tinyteapot-ct2-int8, pro: jncraton/teapotllm-ct2-int8, ultra: jncraton/MiniCPM5-1B-ct2-int8) unless explicitly provided. |
+| `--inference-model-repo` | Hugging Face repo of the inference LLM model (env: INFERENCE_MODEL_REPO). The selected profile sets the repo (lite: jncraton/Monad-ct2-int8, pro: jncraton/Qwen3.5-0.8B-ct2-int8, ultra: jncraton/Qwen3.5-4B-ct2-int8) unless explicitly provided. Applies when the local inference backend is active (see `--inference-provider`). |
 | `--inference-model-dir` | Local directory holding the inference model files; overrides the repo (env: INFERENCE_MODEL_DIR). |
-| `--inference-device` | Device for inference model (default: cpu; env: INFERENCE_DEVICE). |
-| `--inference-compute-type` | Compute type for inference model (default: int8; env: INFERENCE_COMPUTE_TYPE). |
+| `--inference-device` | Device for inference model (default: auto; env: INFERENCE_DEVICE). `auto` selects CUDA when usable and falls back to CPU (with a stderr warning) when the CUDA 12 runtime libraries are missing. |
+| `--inference-compute-type` | Compute type for inference model (default: auto; env: INFERENCE_COMPUTE_TYPE). |
+
+| `--inference-provider` | Inference backend for LLM-assisted features: `auto` (default; OpenAI when `OPENAI_API_KEY` is set and usable, otherwise local), `openai`, or `local` (env: INFERENCE_PROVIDER). |
+
+| `--openai-inference-model` | OpenAI model for the OpenAI inference provider (env: OPENAI_INFERENCE_MODEL; default: gpt-6-luna). Also used for the one-time probe in `auto` mode. |
+
+| `--openai-base-url` | Base URL for the OpenAI API (env: OPENAI_BASE_URL; default: https://api.openai.com/v1). Shared by the OpenAI inference provider and the `EMBEDDINGS_URL=openai` embeddings alias (`{base}/embeddings`). |
 | `--smart` | Enable VectorRAG reranking with local CTranslate2 embeddings, or remote embeddings when a URL is configured. |
 
 | `--enable-bypass` | Enable automatic Anubis anti-bot challenge solving. When an Anubis-protected instance is encountered, the server attempts to solve the proof-of-work challenge and retries the request. Requires `pwsolve` (Windows) or `libanubis-solver` (Linux/macOS), with an inline Python fallback. Disabled by default. |
 
-| `--embeddings-url` | OpenAI-compatible embeddings endpoint URL. Use `openai` for the official OpenAI endpoint. |
+| `--embeddings-url` | OpenAI-compatible embeddings endpoint URL (e.g. `https://api.jina.ai/v1/embeddings`). Use `openai` for the official OpenAI endpoint. Env var: `EMBEDDINGS_URL`; `JINA_API_KEY`, when set, is sent as the Bearer token instead of `OPENAI_API_KEY`. |
 
-| `--embeddings-model` | Remote model name or local pre-converted CTranslate2 Hugging Face slug. |
+| `--embeddings-model` | Remote model name (e.g. `jina-embeddings-v5.1-omni-nano`) or local pre-converted CTranslate2 Hugging Face slug. |
 
 | `--embeddings-dim` | Requested/expected embedding dimension (default: 384). |
 
@@ -393,7 +407,7 @@ uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embed
 
 Without `EMBEDDINGS_URL`, smart mode uses a local CTranslate2 encoder. The
 
-default is `keisuke-miyako/all-MiniLM-L6-v2-ct2-int8`; override it with a
+default is `keisuke-miyako/all-MiniLM-L12-v2-ct2-int8`; override it with a
 
 Hugging Face slug for any compatible, pre-converted encoder repository that
 
@@ -409,7 +423,7 @@ Examples of compatible 384-dimensional models include:
 
 
 
-- `keisuke-miyako/all-MiniLM-L6-v2-ct2-int8` (mean pooling)
+- `keisuke-miyako/all-MiniLM-L12-v2-ct2-int8` (mean pooling)
 
 - `jncraton/bge-small-en-ct2-int8` (CLS pooling)
 
@@ -429,15 +443,16 @@ actual output size must match `EMBEDDINGS_DIM` (384 by default).
 
 | :--- | :--- | :--- |
 
-| `EMBEDDINGS_URL` | unset (local CTranslate2) | OpenAI-compatible base URL or full `/embeddings` URL; `openai` selects `https://api.openai.com/v1/embeddings` |
+| `EMBEDDINGS_URL` | unset (local CTranslate2) | OpenAI-compatible embeddings endpoint for reranking; a full `/embeddings` URL is used as-is (e.g. `https://api.jina.ai/v1/embeddings` with `JINA_API_KEY`), otherwise the client appends `/embeddings`; `openai` resolves to `{OPENAI_BASE_URL}/embeddings` (default `https://api.openai.com/v1/embeddings`); shares `OPENAI_API_KEY` with the inference provider unless `JINA_API_KEY` is set |
+| `JINA_API_KEY` | unset | Bearer token for the embeddings endpoint; preferred over `OPENAI_API_KEY` when set (e.g. for the Jina endpoint) |
 
-| `EMBEDDINGS_MODEL` | `keisuke-miyako/all-MiniLM-L6-v2-ct2-int8` locally; server-selected remotely | Remote model name or local pre-converted Hugging Face slug |
+| `EMBEDDINGS_MODEL` | `keisuke-miyako/all-MiniLM-L12-v2-ct2-int8` locally; server-selected remotely | Remote model name (any model the endpoint serves, e.g. `jina-embeddings-v5.1-omni-nano`) or local pre-converted Hugging Face slug |
 
 | `EMBEDDINGS_DIM` | `384` | Remote requested dimension or local required output dimension |
 
 | `EMBEDDINGS_POOLING` | `auto` | Local pooling: `auto`, `mean`, or `cls` |
 
-| `OPENAI_API_KEY` | empty string | Optional Bearer token for remote embeddings |
+| `OPENAI_API_KEY` | empty string | Shared Bearer token for remote embeddings and the OpenAI inference provider; enables the OpenAI inference provider (default model `gpt-6-luna`) for LLM-assisted features when usable |
 
 | `RERANK_TOP_K` | `5` | Number of top results after reranking |
 
@@ -458,6 +473,69 @@ export OPENAI_API_KEY=your-api-key
 uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embedded --smart
 
 ```
+
+
+
+The `openai` alias resolves to `{OPENAI_BASE_URL}/embeddings` and uses the
+
+same `OPENAI_BASE_URL` and `OPENAI_API_KEY` as the OpenAI inference provider
+
+(`INFERENCE_PROVIDER=openai`, or `auto` with a usable key), so one gateway
+
+and one key serve both embeddings and LLM-assisted features. For a gateway:
+
+
+
+```bash
+
+export OPENAI_BASE_URL=http://localhost:8080/v1
+
+export OPENAI_API_KEY=your-api-key
+
+export EMBEDDINGS_URL=openai
+
+export EMBEDDINGS_MODEL=text-embedding-3-small
+
+# Inference provider (model for the gateway's chat endpoint):
+
+export INFERENCE_PROVIDER=openai
+
+export OPENAI_INFERENCE_MODEL=gpt-6-luna
+
+```
+
+
+
+Note the official OpenAI embeddings API requires `EMBEDDINGS_MODEL` (it has
+
+no server-side default); pass e.g. `text-embedding-3-small`.
+
+
+Jina embeddings (preferred remote path):
+
+
+```bash
+
+export EMBEDDINGS_URL=https://api.jina.ai/v1/embeddings
+
+export JINA_API_KEY=your-jina-api-key
+
+export EMBEDDINGS_MODEL=jina-embeddings-v5.1-omni-nano
+
+export EMBEDDINGS_DIM=768
+
+```
+
+
+`JINA_API_KEY` is used as the bearer token (falling back to
+
+`OPENAI_API_KEY` when unset); endpoint resolution order is config/CLI
+
+> `EMBEDDINGS_URL` (including the `openai` alias) > local CTranslate2.
+
+Jina's `/v1/embeddings` API is OpenAI-compatible, so no other
+
+configuration is required.
 
 
 
@@ -598,10 +676,17 @@ Or with explicit URL:
 
 | `TAVILY_CONTENT_LENGTH` | Content length for SearX adapter (Tavily-compatible) (default: 2500). |
 
-| `INFERENCE_MODEL_REPO` | Hugging Face repo for inference LLM model (default: `jncraton/teapotllm-ct2-int8`; profiles select the repo per preset). |
+| `INFERENCE_MODEL_REPO` | Hugging Face repo for inference LLM model (default: `jncraton/Monad-ct2-int8`; profiles select the repo per preset). |
 | `INFERENCE_MODEL_DIR` | Local directory for cached inference model. |
-| `INFERENCE_DEVICE` | Device for inference model (default: `cpu`). |
-| `INFERENCE_COMPUTE_TYPE` | Compute type for inference model (default: `int8`). |
+| `INFERENCE_DEVICE` | Device for inference model (default: `auto`; falls back to CPU when the CUDA 12 runtime is missing). |
+| `INFERENCE_COMPUTE_TYPE` | Compute type for inference model (default: `auto`). |
+
+| `INFERENCE_PROVIDER` | `auto` | Inference backend for LLM-assisted features: `auto` (OpenAI when `OPENAI_API_KEY` is set and usable, otherwise local), `openai` (force OpenAI), `local` (force local CTranslate2). |
+
+| `OPENAI_INFERENCE_MODEL` | `gpt-6-luna` | OpenAI model used when the OpenAI inference provider is active (CLI: `--openai-inference-model`). |
+
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Base URL shared by the OpenAI inference provider and the `EMBEDDINGS_URL=openai` alias (useful for OpenAI-compatible gateways). |
+| `OPENAI_USER_AGENT` | Chrome browser UA | `User-Agent` sent to the OpenAI-compatible endpoint (inference and embeddings); override if your gateway or WAF requires a different signature. |
 
 
 
@@ -995,9 +1080,9 @@ Or provide URLs for context extraction:
 
 | answer | YES (include_answer) | YES | YES | YES |
 
-| crawl | YES | NO | NO | YES (TeapotLLM) |
+| crawl | YES | NO | NO | YES (LLM) |
 
-| map | YES | NO | NO | YES (TeapotLLM) |
+| map | YES | NO | NO | YES (LLM) |
 
 | videos | NO | YES | NO | YES |
 
@@ -1005,15 +1090,15 @@ Or provide URLs for context extraction:
 
 | places | NO | YES | NO | YES |
 
-| research / deep-search | YES | NO | YES | YES (TeapotLLM) |
+| research / deep-search | YES | NO | YES | YES (LLM) |
 
-| research status | YES | NO | NO | YES (TeapotLLM) |
+| research status | YES | NO | NO | YES (LLM) |
 
-| highlights / llm-context | NO | YES | YES | YES (TeapotLLM) |
+| highlights / llm-context | NO | YES | YES | YES (LLM) |
 
 | news | NO | YES | YES | YES |
 
-| legal & public records | NO | NO | YES | YES (TeapotLLM) |
+| legal & public records | NO | NO | YES | YES (LLM) |
 
 
 
@@ -1043,32 +1128,91 @@ Or provide URLs for context extraction:
 
 
 
-### SearXNG LLM Assistance (TeapotLLM)
+### SearXNG LLM Assistance
 
 
 
 SearXNG does not natively support crawl, map, research, research_status,
 
-highlights, or legal. When the `[llm]` extra is installed, these capabilities
+highlights, or legal. These capabilities are provided through LLM assistance.
 
-are provided through LLM assistance using a local CTranslate2-quantized
+The inference backend is selected once per process: when `OPENAI_API_KEY` is
 
-inference model, selected per profile (see `--profile`):
+set and usable, LLM assistance runs on OpenAI Chat Completions (default model
+
+`gpt-6-luna`; see the backend selection notes below). Otherwise the local
+
+CTranslate2-quantized inference model is used, selected per profile
+
+(see `--profile`):
 
 
 | Profile | Inference model (from profile-model-matrix) |
 
 | :--- | :--- |
 
-| lite | [jncraton/tinyteapot-ct2-int8](https://huggingface.co/jncraton/tinyteapot-ct2-int8) |
+| lite | [jncraton/Monad-ct2-int8](https://huggingface.co/jncraton/Monad-ct2-int8) |
 
-| pro | [jncraton/teapotllm-ct2-int8](https://huggingface.co/jncraton/teapotllm-ct2-int8) |
+| pro | [jncraton/Qwen3.5-0.8B-ct2-int8](https://huggingface.co/jncraton/Qwen3.5-0.8B-ct2-int8) |
 
-| ultra | [jncraton/MiniCPM5-1B-ct2-int8](https://huggingface.co/jncraton/MiniCPM5-1B-ct2-int8) |
+| ultra | [jncraton/Qwen3.5-4B-ct2-int8](https://huggingface.co/jncraton/Qwen3.5-4B-ct2-int8) |
+
+**Inference backend selection**
+
+
+The backend is resolved at first use, once per process (see
+
+`INFERENCE_PROVIDER`; also `--inference-provider`):
+
+
+- `auto` (default): when `OPENAI_API_KEY` is set, probe with a cached
+
+  1-token chat-completion (`POST {OPENAI_BASE_URL}/chat/completions`
+
+  with `max_completion_tokens=1` against `OPENAI_INFERENCE_MODEL`);
+
+  on success use OpenAI, otherwise fall back to the local model with a
+
+  stderr warning naming the probe failure. The single call validates
+
+  authentication, model access, and the route in one shot (some
+
+  gateways expose no single-model `/models/{model}` route), and the
+
+  result is cached for the lifetime of the process.
+
+- `openai`: force OpenAI. The probe still runs and a warning is logged on
+
+  failure, but calls go to OpenAI so configuration errors surface loudly
+
+  instead of being masked by a local fallback.
+
+- `local`: force the local CTranslate2 model.
+
+
+Override the model with `OPENAI_INFERENCE_MODEL` (default `gpt-6-luna`) and
+
+the endpoint with `OPENAI_BASE_URL` (default `https://api.openai.com/v1`;
+
+useful for OpenAI-compatible gateways). The same `OPENAI_BASE_URL` and
+
+`OPENAI_API_KEY` are shared with the `EMBEDDINGS_URL=openai` embeddings
+
+path. Both paths send a browser `User-Agent` by default (override with
+
+`OPENAI_USER_AGENT`); some gateways/WAFs ban the default library
+
+signature. Sampling parameters are left to the
+
+server-side model defaults unless a call site sets them explicitly. The
+
+OpenAI path uses only the standard library; the `[llm]` extra is required
+
+for the local fallback.
 
 
 
-| Capability | How TeapotLLM helps |
+| Capability | How the inference LLM helps |
 
 | :--- | :--- |
 
@@ -1106,50 +1250,57 @@ uvx --from "easy-searxng-mcp-server[llm]" easy-searxng-mcp-server
 
 
 
-The model is downloaded from Hugging Face on first use and cached locally.
+When the local backend is active, the model is downloaded from Hugging Face on first use and cached locally.
 
-Set `INFERENCE_MODEL_REPO` to override the default model. All LLM-assisted
+Set `INFERENCE_MODEL_REPO` to override the local model. All LLM-assisted
 
 capabilities gracefully degrade (return partial results or raise
 
 `SearchError`) if the inference model is unavailable.
 
 
-> Known issues (verified 2026-12-31, end-to-end through the server code path):
+> Known issues (verified 2027-01-01, through the server code path):
+>
+> - `jncraton/Monad-ct2-int8` (lite): verified working on CPU. Its
+>   export's chat template always opens a `<think>` block it never closes
+>   in practice, so the server serves it through the raw-completion path
+>   with the same return contract. Outputs are short factual continuations
+>   that run on with hallucinated follow-ups. With only ~56M parameters
+>   and a compact ~8k-token tokenizer, expect limited instruction-following
+>   beyond short factual continuations.
+> - `jncraton/Qwen3.5-4B-ct2-int8` (ultra): verified through the Qwen3.5
+>   chat path (non-thinking mode, card defaults `temperature=0.7,
+>   top_p=0.80, top_k=20`) on CPU (~4.2GB int8 export; `device=auto` fell
+>   back to CPU on a machine without CUDA 12 runtime libraries). Answers
+>   the grounded-QA prompt correctly (`The capital of France is
+>   **Paris**.`) and produces coherent summaries with no reasoning traces,
+>   thinking markers or template scaffolding in the output.
+> - `jncraton/Qwen3.5-0.8B-ct2-int8` (pro): verified through the Qwen3.5
+>   chat path (non-thinking mode, card defaults `temperature=1.0,
+>   top_p=1.00, top_k=20`) on CPU (~787MB int8 export). Answers the
+>   grounded-QA prompt correctly (`The capital of France is Paris.`) and
+>   produces coherent summaries with no reasoning traces in the output
+>   (sampling is stochastic, so wording varies run to run). The 0.8B is a
+>   reasoning model that drifts into non-terminating thinking loops in
+>   thinking mode (a caveat documented on its card); when an unterminated
+>   reasoning trace is produced, the server returns an empty string rather
+>   than leaking the reasoning into tool output.
+>
+On machines with a GPU visible but no CUDA 12 runtime libraries
+
+> (e.g. missing `cublas64_12.dll`), `device=auto` logs a stderr warning and
+
+> falls back to CPU automatically; set `INFERENCE_DEVICE=cuda` or `cpu` to
+
+> control the backend explicitly.
 
 >
 
-> - `jncraton/tinyteapot-ct2-int8` (lite): the CTranslate2 export loads, but
+> All three profiles pass end-to-end transcription and inference checks
 
->   generation is degenerate - deterministic repeated tokens (e.g.
+> (the lite profile is the fastest; the ultra profile needs ~6GB of
 
->   `reheatreheat...`) for every prompt, at temperature 0 / 0.1 / 0.7 / 1.0
-
->   and beam sizes 1/2/4. The export appears broken; the pro model works fine.
-
-> - `jncraton/MiniCPM5-1B-ct2-int8` (ultra): the CTranslate2 export constructs
-
->   as a `ctranslate2.Generator` but `generate_batch` fails with
-
->   `ValueError: axis 2 has dimension 2560 but expected 1920`
-
->   (ctranslate2 4.9.5, the latest release). The export also ships
-
->   `vocabulary.json` instead of CTranslate2's `shared_vocabulary.json`.
-
-> - `jncraton/teapotllm-ct2-int8` (pro): verified working end-to-end
-
->   (produces the model-card answer for the documented grounded-QA prompt
-
->   format, and coherent refusals out-of-context).
-
->
-
-> The ultra ASR model has a similar upstream issue (see the ASR section).
-
-> Until fixed upstream exports are published, select the pro profile
-
-> (`--profile pro`) for a fully verified feature set.
+> model downloads and is the slowest to decode).
 
 
 
@@ -1187,7 +1338,7 @@ The following Xberg format extras are available:
 
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
 
-| `[llm]` | `pip install 'easy-searxng-mcp-server[llm]'` | TeapotLLM LLM assistance for SearXNG capabilities (crawl, map, research, highlights, legal) via ctranslate2 + huggingface-hub + tokenizers |
+| `[llm]` | `pip install 'easy-searxng-mcp-server[llm]'` | Local-LLM assistance for SearXNG capabilities (crawl, map, research, highlights, legal) via ctranslate2 + huggingface-hub + tokenizers. With a usable OPENAI_API_KEY the OpenAI inference provider is used instead and needs no extra. |
 
 | `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, yt-dlp, and dailymotionx |
 
@@ -1215,7 +1366,7 @@ uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server
 
 
 
-Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running an int8 ONNX export for automatic speech recognition (ASR), selected by the active profile (lite: X-ASR zipformer int8, ~176MB; pro: Parakeet TDT 0.6b ultra int8, ~672MB; ultra: Cohere Transcribe 2.0 Nano, ~1.8GB; override with `--asr-model-repo`/`SHERPA_ASR_MODEL_REPO`) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model is resolved in order: (1) a locally cached directory via `SHERPA_ASR_MODEL_DIR`, (2) the profile-appropriate bundled `models/models--...` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. Supported languages depend on the selected model (X-ASR is zh-en), and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
+Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running an int8 ONNX export for automatic speech recognition (ASR), selected by the active profile (lite: X-ASR zipformer int8, ~176MB; pro: Parakeet TDT 0.6b ultra int8, ~672MB; ultra: Whisper large-v3 int8, ~1.8GB; override with `--asr-model-repo`/`SHERPA_ASR_MODEL_REPO`) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model is resolved in order: (1) a locally cached directory via `SHERPA_ASR_MODEL_DIR`, (2) the profile-appropriate bundled `models/models--...` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. Supported languages depend on the selected model (X-ASR is zh-en; Whisper large-v3 is multilingual and auto-detects the input language), and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
 
 
 
@@ -1269,11 +1420,11 @@ idempotent, append-only in-place edit; models that already carry
 
 metadata are left untouched). Both are
 
-resolved in order: (1) exact file paths via `SHERPA_ASR_DIAR_SEGMENTATION_MODEL`
+resolved in order: (1) exact file paths via `SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL`
 
-and `SHERPA_ASR_DIAR_EMBEDDING_MODEL`, (2) directory overrides via
+and `SHERPA_ASR_DIARIZE_EMBEDDING_MODEL`, (2) directory overrides via
 
-`SHERPA_ASR_DIAR_SEGMENTATION_DIR` / `SHERPA_ASR_DIAR_EMBEDDING_DIR`,
+`SHERPA_ASR_DIARIZE_SEGMENTATION_DIR` / `SHERPA_ASR_DIARIZE_EMBEDDING_DIR`,
 
 (3) the bundled `models/models--csukuangfj--...` directories, which the
 
@@ -1350,25 +1501,25 @@ repos are downloaded on first use into their own
 | Transcription model dir | `--asr-model-dir` | `SHERPA_ASR_MODEL_DIR` | bundled cache dir |
 | Transcription model kind | `--asr-model-type` | `SHERPA_ASR_MODEL_TYPE` | auto-detect from repo |
 
-| Segmentation model file | `--diar-segmentation-model` | `SHERPA_ASR_DIAR_SEGMENTATION_MODEL` | downloaded from the repo |
+| Segmentation model file | `--diar-segmentation-model` | `SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL` | downloaded from the repo |
 
-| Segmentation model dir | `--diar-segmentation-dir` | `SHERPA_ASR_DIAR_SEGMENTATION_DIR` | bundled cache dir |
+| Segmentation model dir | `--diar-segmentation-dir` | `SHERPA_ASR_DIARIZE_SEGMENTATION_DIR` | bundled cache dir |
 
-| Segmentation model repo | `--diar-segmentation-repo` | `SHERPA_ASR_DIAR_SEGMENTATION_REPO` | `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` |
+| Segmentation model repo | `--diar-segmentation-repo` | `SHERPA_ASR_DIARIZE_SEGMENTATION_REPO` | `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` |
 
-| Segmentation repo file | `--diar-segmentation-file` | `SHERPA_ASR_DIAR_SEGMENTATION_FILE` | `model.onnx` |
+| Segmentation repo file | `--diar-segmentation-file` | `SHERPA_ASR_DIARIZE_SEGMENTATION_FILE` | `model.onnx` |
 
-| Embedding model file | `--diar-embedding-model` | `SHERPA_ASR_DIAR_EMBEDDING_MODEL` | downloaded from the repo |
+| Embedding model file | `--diar-embedding-model` | `SHERPA_ASR_DIARIZE_EMBEDDING_MODEL` | downloaded from the repo |
 
-| Embedding model dir | `--diar-embedding-dir` | `SHERPA_ASR_DIAR_EMBEDDING_DIR` | bundled cache dir |
+| Embedding model dir | `--diar-embedding-dir` | `SHERPA_ASR_DIARIZE_EMBEDDING_DIR` | bundled cache dir |
 
-| Embedding model repo | `--diar-embedding-repo` | `SHERPA_ASR_DIAR_EMBEDDING_REPO` | `welcomyou/campplus-3dspeaker-200k-onnx` |
+| Embedding model repo | `--diar-embedding-repo` | `SHERPA_ASR_DIARIZE_EMBEDDING_REPO` | `welcomyou/campplus-3dspeaker-200k-onnx` |
 
-| Embedding repo file | `--diar-embedding-file` | `SHERPA_ASR_DIAR_EMBEDDING_FILE` | `campplus_cn_en_common_200k.onnx` |
+| Embedding repo file | `--diar-embedding-file` | `SHERPA_ASR_DIARIZE_EMBEDDING_FILE` | `campplus_cn_en_common_200k.onnx` |
 
 
 
-The transcription backend is selected with `--asr-model-type` (`transducer` | `nemo_transducer` | `cohere_transcribe`). When unset, the kind is inferred from the configured repo: NeMo Parakeet TDT exports (and the built-in default) load as `nemo_transducer`, X-ASR exports load as a plain `transducer`, and Cohere Transcribe exports load via `from_cohere_transcribe`. The `lite`/`pro`/`ultra` profiles select the matching kind automatically. The Cohere backend also honors `SHERPA_ASR_LANGUAGE` (`en` by default; pass a 14-language code such as `zh` to select another language, or use the `language` parameter of the transcription tool). sherpa-onnx 2.0.4 rejects `auto` for this backend.
+The transcription backend is selected with `--asr-model-type` (`transducer` | `nemo_transducer` | `cohere_transcribe` | `whisper`). When unset, the kind is inferred from the configured repo: NeMo Parakeet TDT exports load as `nemo_transducer` (the pro profile), X-ASR exports load as a plain `transducer` (the built-in default and the lite profile), Cohere Transcribe exports load via `from_cohere_transcribe`, and Whisper exports load via `from_whisper`. The `lite`/`pro`/`ultra` profiles select the matching kind automatically. The Cohere backend also honors `SHERPA_ASR_LANGUAGE` (`en` by default; pass a 14-language code such as `zh` to select another language, or use the `language` parameter of the transcription tool). sherpa-onnx 2.0.4 rejects `auto` for this backend. The Whisper backend defaults to multilingual auto-detect; pass a language code via `SHERPA_ASR_LANGUAGE` or the `language` tool parameter to pin the decoder language.
 
 
 For example, to run transcription with a different Parakeet export and
@@ -1399,13 +1550,13 @@ file (or `--asr-model-dir` / `--diar-*-dir` at a directory) to run
 
 fully offline without touching Hugging Face. Transcription model repos
 
-are downloaded with encoder/decoder/joiner/tokens glob patterns (cohere-encoder/cohere-decoder for the Cohere backend), so
+are downloaded with encoder/decoder/joiner/tokens glob patterns (cohere-encoder/cohere-decoder for the Cohere backend, large-v3-encoder.int8/large-v3-decoder.int8/large-v3-tokens for the Whisper backend), so
 
 both int8 and fp32 exports work; local directories are also located
 
 by glob, keeping fp32 and int8 layouts interchangeable.
 
-Known issue (verified 2026-12-31): the ultra profile's Cohere Transcribe 2.0 Nano ASR model (`csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano`) downloads and the recognizer constructs correctly, but decoding with sherpa-onnx 2.0.4 (latest pip release) fails with `Got invalid dimensions for input: in_n_layer_self_k_cache` (model/runtime mismatch upstream) and never yields text. The lite (X-ASR) and pro (Parakeet TDT Ultra) profiles transcribe correctly. Track the sherpa-onnx releases for a compatible build before relying on the ultra ASR profile.
+Verified (2027-01-01): the ultra profile's Whisper large-v3 ASR model downloads (int8 exports, ~1.8GB) and transcribes correctly with sherpa-onnx 2.0.4 - both bundled test utterances matched the reference transcripts exactly (case-insensitive). The lite (X-ASR) and pro (Parakeet TDT Ultra) profiles transcribe correctly as well.
 
 
 
@@ -1457,7 +1608,7 @@ Supported Dailymotion URL forms: `dailymotion.com/video/ID`, `dai.ly/ID`.
 
 - `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)
 
-- `sherpa-onnx` (optional) - Offline ONNX speech recognition (profile-selectable: X-ASR zh-en for lite, Parakeet TDT Ultra for pro, Cohere Transcribe 2.0 Nano for ultra) for audio/video transcription, plus speaker diarization
+- `sherpa-onnx` (optional) - Offline ONNX speech recognition (profile-selectable: X-ASR zh-en for lite, Parakeet TDT Ultra for pro, Whisper large-v3 for ultra) for audio/video transcription, plus speaker diarization
 
 - `moviepy` (optional) - Video audio track extraction for video transcription
 

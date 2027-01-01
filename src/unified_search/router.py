@@ -7,7 +7,7 @@ SearXNG does not require an API key; it is powered by the
 ``SEARXNG_URL`` environment variable (default: https://searx.party).
 SearXNG also supports LLM-assisted capabilities (crawl, map, research,
 research_status, highlights, legal) when ctranslate2 and
-huggingface-hub are installed with the teapotllm model.
+huggingface-hub are installed with the inference model (default: ``jncraton/Monad-ct2-int8``).
 """
 
 from __future__ import annotations

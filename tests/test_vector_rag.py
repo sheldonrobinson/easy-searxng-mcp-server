@@ -79,7 +79,7 @@ class VectorRAGRemoteTests(IsolatedAsyncioTestCase):
     async def test_openai_alias_key_and_default_dimension(self):
         session = FakeEmbeddingSession([[0.25] * 384])
         with (
-            patch.dict(os.environ, {"OPENAI_API_KEY": "test-secret"}),
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test-secret", "OPENAI_BASE_URL": "", "JINA_API_KEY": ""}),
             patch.object(
                 adapter.aiohttp, "ClientSession", return_value=session
             ),
@@ -100,10 +100,144 @@ class VectorRAGRemoteTests(IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["json"]["model"], "text-embedding-3-small")
         self.assertEqual(kwargs["json"]["dimensions"], 384)
 
+    async def test_openai_alias_uses_shared_base_url(self):
+        session = FakeEmbeddingSession([[0.25] * 384])
+        for base in ("http://gateway.test/v1", "http://gateway.test/v1/"):
+            with (
+                patch.dict(
+                    os.environ,
+                    {"OPENAI_API_KEY": "test-secret", "OPENAI_BASE_URL": base, "JINA_API_KEY": ""},
+                ),
+                patch.object(
+                    adapter.aiohttp, "ClientSession", return_value=session
+                ),
+            ):
+                rag = adapter._VectorRAG(
+                    embeddings_url="openai",
+                    model="text-embedding-3-small",
+                )
+                await rag._embed(["hello"])
+
+            url, kwargs = session.requests[-1]
+            self.assertEqual(url, "http://gateway.test/v1/embeddings")
+            self.assertEqual(
+                kwargs["headers"]["Authorization"], "Bearer test-secret"
+            )
+
+    async def test_openai_alias_and_inference_share_base_url_resolution(self):
+        # The embeddings alias and the inference provider resolve
+        # OPENAI_BASE_URL through the same helper.
+        from common.inference import resolve_openai_base_url
+
+        for base, expected in (
+            ("", "https://api.openai.com/v1"),
+            ("http://gateway.test/v1", "http://gateway.test/v1"),
+            ("http://gateway.test/v1/", "http://gateway.test/v1"),
+        ):
+            with patch.dict(os.environ, {"OPENAI_BASE_URL": base}):
+                self.assertEqual(resolve_openai_base_url(), expected)
+
+    async def test_jina_key_preferred_over_openai_key(self):
+        session = FakeEmbeddingSession([[0.25] * 768])
+        with (
+            patch.dict(
+                os.environ,
+                {"JINA_API_KEY": "jina_test", "OPENAI_API_KEY": "openai_test"},
+            ),
+            patch.object(
+                adapter.aiohttp, "ClientSession", return_value=session
+            ),
+        ):
+            rag = adapter._VectorRAG(
+                embeddings_url="https://api.jina.ai/v1/embeddings",
+                model="jina-embeddings-v5.1-omni-nano",
+                dim=768,
+            )
+            vectors = await rag._embed(["hello"])
+
+        self.assertEqual(vectors, [[0.25] * 768])
+        url, kwargs = session.requests[0]
+        self.assertEqual(url, "https://api.jina.ai/v1/embeddings")
+        self.assertEqual(
+            kwargs["headers"]["Authorization"], "Bearer jina_test"
+        )
+        self.assertEqual(
+            kwargs["json"]["model"], "jina-embeddings-v5.1-omni-nano"
+        )
+        self.assertEqual(kwargs["json"]["dimensions"], 768)
+
+    async def test_jina_key_used_when_only_jina_key_set(self):
+        session = FakeEmbeddingSession([[0.5]])
+        environment = dict(os.environ)
+        environment.pop("OPENAI_API_KEY", None)
+        environment["JINA_API_KEY"] = "jina_only"
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(
+                adapter.aiohttp, "ClientSession", return_value=session
+            ),
+        ):
+            rag = adapter._VectorRAG(
+                embeddings_url="https://api.jina.ai/v1/embeddings",
+                model="jina-embeddings-v5.1-omni-nano",
+                dim=1,
+            )
+            await rag._embed(["hello"])
+
+        _url, kwargs = session.requests[0]
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer jina_only")
+
+    def test_embeddings_url_resolves_full_jina_url(self):
+        # A full URL is used as-is; model/dim come from the environment.
+        with patch.dict(
+            os.environ,
+            {
+                "EMBEDDINGS_URL": "https://api.jina.ai/v1/embeddings",
+                "EMBEDDINGS_MODEL": "jina-embeddings-v5.1-omni-nano",
+                "EMBEDDINGS_DIM": "768",
+            },
+            clear=True,
+        ):
+            settings = adapter._get_embedding_settings(
+                adapter.SearXAdapterConfig()
+            )
+        self.assertEqual(
+            settings["embeddings_url"], "https://api.jina.ai/v1/embeddings"
+        )
+        self.assertEqual(
+            settings["embeddings_model"], "jina-embeddings-v5.1-omni-nano"
+        )
+        self.assertEqual(settings["embeddings_dim"], 768)
+
+    def test_cli_embeddings_url_beats_env_url(self):
+        with patch.dict(
+            os.environ,
+            {"EMBEDDINGS_URL": "https://api.jina.ai/v1/embeddings"},
+            clear=True,
+        ):
+            settings = adapter._get_embedding_settings(
+                adapter.SearXAdapterConfig(
+                    embeddings_url="https://cli.test/embeddings"
+                )
+            )
+        self.assertEqual(settings["embeddings_url"], "https://cli.test/embeddings")
+
+    def test_openai_alias_env_resolves(self):
+        with patch.dict(
+            os.environ,
+            {"EMBEDDINGS_URL": "openai"},
+            clear=True,
+        ):
+            settings = adapter._get_embedding_settings(
+                adapter.SearXAdapterConfig()
+            )
+        self.assertEqual(settings["embeddings_url"], "openai")
+
     async def test_full_endpoint_is_not_suffixed_and_empty_key_is_allowed(self):
         session = FakeEmbeddingSession([[0.5]])
         environment = dict(os.environ)
         environment.pop("OPENAI_API_KEY", None)
+        environment.pop("JINA_API_KEY", None)
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(
@@ -472,6 +606,25 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
         self.assertTrue(config.smart)
         self.assertEqual(config.embeddings_url, "openai")
         self.assertEqual(config.embeddings_model, "text-embedding-3-small")
+        self.assertEqual(config.embeddings_dim, 768)
+
+    async def test_smart_cli_uses_jina_embeddings_url(self):
+        config = self.invoke_main(
+            ["--smart"],
+            {
+                "EMBEDDINGS_URL": "https://api.jina.ai/v1/embeddings",
+                "EMBEDDINGS_MODEL": "jina-embeddings-v5.1-omni-nano",
+                "EMBEDDINGS_DIM": "768",
+                "JINA_API_KEY": "jina_test",
+            },
+        )
+        self.assertTrue(config.smart)
+        self.assertEqual(
+            config.embeddings_url, "https://api.jina.ai/v1/embeddings"
+        )
+        self.assertEqual(
+            config.embeddings_model, "jina-embeddings-v5.1-omni-nano"
+        )
         self.assertEqual(config.embeddings_dim, 768)
 
     async def test_primary_search_port_applies_configured_smart_reranking(self):

@@ -27,6 +27,7 @@ import yaml
 from bs4 import BeautifulSoup
 
 from common.onnx_metadata import ensure_sherpa_embedding_metadata
+from common.inference import resolve_openai_base_url, resolve_openai_user_agent
 
 try:
     import trafilatura
@@ -58,13 +59,13 @@ SHERPA_ASR_MODEL_REPO = (
 # (200k speakers, trained on zh+en);
 # ensure_sherpa_embedding_metadata() appends the metadata records
 # sherpa-onnx requires before first use.
-SHERPA_DIAR_SEGMENTATION_REPO = (
+SHERPA_DIARIZE_SEGMENTATION_REPO = (
     "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0"
 )
-SHERPA_DIAR_SEGMENTATION_FILE = "model.onnx"
-SHERPA_DIAR_EMBEDDING_REPO = "welcomyou/campplus-3dspeaker-200k-onnx"
-SHERPA_DIAR_EMBEDDING_FILE = "campplus_cn_en_common_200k.onnx"
-_SHERPA_DIAR_TRUTHY = {"1", "true", "yes", "on"}
+SHERPA_DIARIZE_SEGMENTATION_FILE = "model.onnx"
+SHERPA_DIARIZE_EMBEDDING_REPO = "welcomyou/campplus-3dspeaker-200k-onnx"
+SHERPA_DIARIZE_EMBEDDING_FILE = "campplus_cn_en_common_200k.onnx"
+_SHERPA_DIARIZE_TRUTHY = {"1", "true", "yes", "on"}
 
 
 def _env_or_default(env_name, default):
@@ -84,7 +85,7 @@ def _asr_model_repo():
 
 
 # ASR model kinds understood by the sherpa-onnx backends.
-ASR_MODEL_TYPES = ("transducer", "nemo_transducer", "cohere_transcribe")
+ASR_MODEL_TYPES = ("transducer", "nemo_transducer", "cohere_transcribe", "whisper")
 
 
 def _asr_model_type():
@@ -93,10 +94,11 @@ def _asr_model_type():
     Precedence: the ``SHERPA_ASR_MODEL_TYPE`` environment variable,
     then inference from the configured repo id. Repositories whose
     name contains ``cohere`` map to ``cohere_transcribe`` (the Cohere
-    Transcribe 2.0 Nano export used by the ultra profile); the X-ASR
-    repositories map to a plain ``transducer``; everything else
-    defaults to ``nemo_transducer`` for the NeMo Parakeet TDT exports
-    (including the pro profile).
+    Transcribe 2.0 Nano export); the X-ASR repositories map to a
+    plain ``transducer``; repositories containing ``whisper`` map to
+    ``whisper`` (Whisper large-v3, the ultra profile); everything
+    else defaults to ``nemo_transducer`` for the NeMo Parakeet TDT
+    exports (including the pro profile).
     """
     explicit = (os.getenv("SHERPA_ASR_MODEL_TYPE") or "").strip().lower()
     if explicit:
@@ -108,6 +110,7 @@ def _asr_model_type():
             "cohere_transcribe_2": "cohere_transcribe",
             "nemo": "nemo_transducer",
             "nemo-transducer": "nemo_transducer",
+            "whisper-large-v3": "whisper",
         }
         explicit = aliases.get(explicit, explicit)
         if explicit not in ASR_MODEL_TYPES:
@@ -121,46 +124,48 @@ def _asr_model_type():
         return "cohere_transcribe"
     if "x-asr" in repo or "x_asr" in repo:
         return "transducer"
+    if "whisper" in repo:
+        return "whisper"
     return "nemo_transducer"
 
 
 def _diar_segmentation_repo():
     """Speaker segmentation model repo.
 
-    Configured via ``SHERPA_ASR_DIAR_SEGMENTATION_REPO``.
+    Configured via ``SHERPA_ASR_DIARIZE_SEGMENTATION_REPO``.
     """
     return _env_or_default(
-        "SHERPA_ASR_DIAR_SEGMENTATION_REPO", SHERPA_DIAR_SEGMENTATION_REPO
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO", SHERPA_DIARIZE_SEGMENTATION_REPO
     )
 
 
 def _diar_segmentation_file():
     """File within the segmentation repo.
 
-    Configured via ``SHERPA_ASR_DIAR_SEGMENTATION_FILE``.
+    Configured via ``SHERPA_ASR_DIARIZE_SEGMENTATION_FILE``.
     """
     return _env_or_default(
-        "SHERPA_ASR_DIAR_SEGMENTATION_FILE", SHERPA_DIAR_SEGMENTATION_FILE
+        "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE", SHERPA_DIARIZE_SEGMENTATION_FILE
     )
 
 
 def _diar_embedding_repo():
     """Speaker embedding model repo.
 
-    Configured via ``SHERPA_ASR_DIAR_EMBEDDING_REPO``.
+    Configured via ``SHERPA_ASR_DIARIZE_EMBEDDING_REPO``.
     """
     return _env_or_default(
-        "SHERPA_ASR_DIAR_EMBEDDING_REPO", SHERPA_DIAR_EMBEDDING_REPO
+        "SHERPA_ASR_DIARIZE_EMBEDDING_REPO", SHERPA_DIARIZE_EMBEDDING_REPO
     )
 
 
 def _diar_embedding_file():
     """File within the embedding repo.
 
-    Configured via ``SHERPA_ASR_DIAR_EMBEDDING_FILE``.
+    Configured via ``SHERPA_ASR_DIARIZE_EMBEDDING_FILE``.
     """
     return _env_or_default(
-        "SHERPA_ASR_DIAR_EMBEDDING_FILE", SHERPA_DIAR_EMBEDDING_FILE
+        "SHERPA_ASR_DIARIZE_EMBEDDING_FILE", SHERPA_DIARIZE_EMBEDDING_FILE
     )
 
 
@@ -232,7 +237,13 @@ class SearXAdapterConfig(BaseModel):
 
 
 def _get_embedding_settings(cfg: SearXAdapterConfig) -> Dict[str, Any]:
-    """Resolve embedding settings without enabling reranking implicitly."""
+    """Resolve embedding settings without enabling reranking implicitly.
+
+    Endpoint precedence: the config value (CLI ``--embeddings-url``), then
+    ``EMBEDDINGS_URL`` (including the ``openai`` alias; a full URL is
+    used as-is). The remote bearer token is resolved in ``_VectorRAG``
+    (``JINA_API_KEY`` preferred, ``OPENAI_API_KEY`` fallback).
+    """
     embeddings_url = cfg.embeddings_url or os.getenv("EMBEDDINGS_URL")
     embeddings_model = cfg.embeddings_model or os.getenv("EMBEDDINGS_MODEL")
     if not embeddings_url and not embeddings_model:
@@ -309,10 +320,10 @@ class _SherpaOnnxASR:
     backend via ``_asr_model_type()``: NeMo Parakeet TDT exports
     (including the pro profile's parakeet-tdt-0.6b-ultra-int8) load as
     ``nemo_transducer``; the lite profile's X-ASR export loads as a
-    plain ``transducer``; the ultra profile's Cohere Transcribe 2.0
-    Nano export loads via ``from_cohere_transcribe``. Override the
+    plain ``transducer``; the ultra profile's Whisper large-v3 export
+    loads via ``from_whisper``. Override the
     detection with ``SHERPA_ASR_MODEL_TYPE`` (``transducer`` |
-    ``nemo_transducer`` | ``cohere_transcribe``).
+    ``nemo_transducer`` | ``cohere_transcribe`` | ``whisper``).
 
     Video files are processed by extracting the audio track with MoviePy
     before transcription.
@@ -328,14 +339,14 @@ class _SherpaOnnxASR:
     )
 
     # Bundled diarization model directories (relative to package)
-    BUNDLED_DIAR_SEGMENTATION_DIR = os.path.join(
+    BUNDLED_DIARIZE_SEGMENTATION_DIR = os.path.join(
         os.path.dirname(__file__),
         "..",
         "..",
         "models",
         "models--csukuangfj--sherpa-onnx-pyannote-segmentation-3-0",
     )
-    BUNDLED_DIAR_EMBEDDING_DIR = os.path.join(
+    BUNDLED_DIARIZE_EMBEDDING_DIR = os.path.join(
         os.path.dirname(__file__),
         "..",
         "..",
@@ -411,16 +422,16 @@ class _SherpaOnnxASR:
         self._diarizer = None
         self._diar_clusters = None
         self._diar_segmentation_dir = self._resolve_diar_dir(
-            "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
-            "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
+            "SHERPA_ASR_DIARIZE_SEGMENTATION_DIR",
+            "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO",
             _diar_segmentation_repo(),
-            self.BUNDLED_DIAR_SEGMENTATION_DIR,
+            self.BUNDLED_DIARIZE_SEGMENTATION_DIR,
         )
         self._diar_embedding_dir = self._resolve_diar_dir(
-            "SHERPA_ASR_DIAR_EMBEDDING_DIR",
-            "SHERPA_ASR_DIAR_EMBEDDING_REPO",
+            "SHERPA_ASR_DIARIZE_EMBEDDING_DIR",
+            "SHERPA_ASR_DIARIZE_EMBEDDING_REPO",
             _diar_embedding_repo(),
-            self.BUNDLED_DIAR_EMBEDDING_DIR,
+            self.BUNDLED_DIARIZE_EMBEDDING_DIR,
         )
 
     @classmethod
@@ -438,7 +449,10 @@ class _SherpaOnnxASR:
         ``model_type`` selects the file layout; it defaults to
         ``_asr_model_type()`` (env/inference). The Cohere Transcribe
         export ships ``cohere-encoder*.onnx``/``cohere-decoder*.onnx``
-        and no joiner.
+        and no joiner. The Whisper export ships
+        ``large-v3-encoder*.onnx``/``large-v3-decoder*.onnx`` with
+        ``large-v3-tokens.txt`` (int8 files preferred over fp32, which
+        need their ``*.weights`` sidecars).
         """
         kind = model_type or _asr_model_type()
         directory = Path(model_dir)
@@ -454,6 +468,21 @@ class _SherpaOnnxASR:
                 "encoder": _first("cohere-encoder*.onnx"),
                 "decoder": _first("cohere-decoder*.onnx"),
                 "tokens": _first("tokens.txt"),
+            }
+            return files if all(files.values()) else None
+
+        if kind == "whisper":
+            # Prefer self-contained int8 exports; fall back to the fp32
+            # exports (their ``*.weights`` sidecars are loaded by
+            # onnxruntime automatically when present).
+            files = {
+                "encoder": (
+                    _first("*encoder.int8.onnx") or _first("*encoder.onnx")
+                ),
+                "decoder": (
+                    _first("*decoder.int8.onnx") or _first("*decoder.onnx")
+                ),
+                "tokens": _first("*tokens.txt"),
             }
             return files if all(files.values()) else None
 
@@ -482,6 +511,17 @@ class _SherpaOnnxASR:
                     encoder=files["encoder"],
                     decoder=files["decoder"],
                     tokens=files["tokens"],
+                )
+            elif kind == "whisper":
+                # Multilingual large-v3: pass language="" so the
+                # recognizer auto-detects the input language (the
+                # default is a fixed English decoder).
+                self._model = sherpa_onnx.OfflineRecognizer.from_whisper(
+                    encoder=files["encoder"],
+                    decoder=files["decoder"],
+                    tokens=files["tokens"],
+                    language="",
+                    task="transcribe",
                 )
             else:
                 self._model = sherpa_onnx.OfflineRecognizer.from_transducer(
@@ -524,6 +564,15 @@ class _SherpaOnnxASR:
                 "cohere-decoder*.onnx",
                 "tokens.txt",
             ]
+        elif kind == "whisper":
+            # Self-contained int8 exports (plus the token table). The
+            # fp32 exports pull ~6GB of *.weights sidecars; point
+            # SHERPA_ASR_MODEL_DIR at a manual download for those.
+            allow_patterns = [
+                "*encoder.int8.onnx",
+                "*decoder.int8.onnx",
+                "*tokens.txt",
+            ]
         else:
             allow_patterns = [
                 "encoder*.onnx",
@@ -538,6 +587,7 @@ class _SherpaOnnxASR:
         size_hints = {
             "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03": "~176MB ",
             "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8": "~672MB ",
+            "csukuangfj/sherpa-onnx-whisper-large-v3": "~1.8GB ",
             "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano": "~1.8GB ",
         }
         size_hint = size_hints.get(repo_id, "")
@@ -660,8 +710,8 @@ class _SherpaOnnxASR:
 
     def _resolve_diar_model_files(self):
         """Return ``(segmentation_model, embedding_model)`` paths."""
-        seg_model = os.getenv("SHERPA_ASR_DIAR_SEGMENTATION_MODEL")
-        emb_model = os.getenv("SHERPA_ASR_DIAR_EMBEDDING_MODEL")
+        seg_model = os.getenv("SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL")
+        emb_model = os.getenv("SHERPA_ASR_DIARIZE_EMBEDDING_MODEL")
         found_seg = seg_model or self._find_diar_model_files(
             self._diar_segmentation_dir
         )
@@ -1145,10 +1195,12 @@ class _SherpaOnnxASR:
     ) -> str:
         """Transcribe an audio file on disk and format the transcript.
 
-        ``language`` selects the spoken language for the Cohere
-        Transcribe 2.0 Nano backend (the ultra profile): a 14-language
-        code such as ``en``/``zh`` (the default, also configurable via
-        ``SHERPA_ASR_LANGUAGE``). The transducer backends (Parakeet TDT
+        ``language`` selects the spoken language for the multilingual
+        backends: a language code such as ``en``/``zh`` for Cohere
+        Transcribe (default ``en``), or one of Whisper's language
+        codes for the ultra profile's Whisper large-v3 (default
+        auto-detect). Both are also configurable via
+        ``SHERPA_ASR_LANGUAGE``. The transducer backends (Parakeet TDT
         / X-ASR) are language-agnostic and ignore it. Pass
         ``diarize=True`` (or set ``SHERPA_ASR_DIARIZE=1``) to label
         speaker turns; ``num_speakers`` (or
@@ -1157,7 +1209,8 @@ class _SherpaOnnxASR:
         samples, sample_rate = self._load_audio_samples(path)
         model = self._get_model()
         stream = model.create_stream()
-        if (getattr(self, "_model_kind", None) or _asr_model_type()) == "cohere_transcribe":
+        kind = getattr(self, "_model_kind", None) or _asr_model_type()
+        if kind == "cohere_transcribe":
             lang = (
                 language
                 or os.getenv("SHERPA_ASR_LANGUAGE")
@@ -1167,6 +1220,14 @@ class _SherpaOnnxASR:
                 stream.set_option("language", lang)
             except Exception:  # pylint: disable=broad-except
                 pass
+        elif kind == "whisper":
+            # Per-stream language override; empty means auto-detect.
+            lang = (language or os.getenv("SHERPA_ASR_LANGUAGE") or "").strip()
+            if lang:
+                try:
+                    stream.set_option("language", lang)
+                except Exception:  # pylint: disable=broad-except
+                    pass
         stream.accept_waveform(sample_rate, samples)
         model.decode_stream(stream)
         result = stream.result
@@ -1528,7 +1589,14 @@ class _DailymotionTranscript:
 
 
 class _VectorRAG:
-    """Lightweight VectorRAG using local CTranslate2 or remote embeddings."""
+    """Lightweight VectorRAG using local CTranslate2 or remote embeddings.
+
+    Remote endpoint selection: CLI/config ``--embeddings-url`` > env
+    ``EMBEDDINGS_URL`` (``openai`` resolves to
+    ``{OPENAI_BASE_URL}/embeddings``; a full URL such as the Jina endpoint
+    ``https://api.jina.ai/v1/embeddings`` is used as-is). The bearer token is ``JINA_API_KEY``
+    when set, else ``OPENAI_API_KEY``.
+    """
 
     def __init__(
         self,
@@ -1540,7 +1608,9 @@ class _VectorRAG:
     ):
         url = (embeddings_url or "").strip()
         if url.lower() == "openai":
-            url = "https://api.openai.com/v1/embeddings"
+            # Shared with the OpenAI inference provider: one base URL
+            # (OPENAI_BASE_URL) and one key (OPENAI_API_KEY).
+            url = f"{resolve_openai_base_url()}/embeddings"
         elif url:
             url = url.rstrip("/")
             if not url.endswith("/embeddings"):
@@ -1551,8 +1621,12 @@ class _VectorRAG:
             "" if self._embeddings_url else DEFAULT_LOCAL_EMBEDDINGS_MODEL
         )
         self._dim = dim
+        # Prefer the Jina bearer token; fall back to the OpenAI key so the
+        # OpenAI-compatible path keeps working without extra configuration.
         self._api_key = (
-            os.getenv("OPENAI_API_KEY", "") if api_key is None else api_key
+            (os.getenv("JINA_API_KEY") or os.getenv("OPENAI_API_KEY", ""))
+            if api_key is None
+            else api_key
         )
         self._pooling = (pooling or "auto").lower()
         if self._pooling not in {"auto", "mean", "cls"}:
@@ -1734,8 +1808,18 @@ class _VectorRAG:
         return vectors.tolist()
 
     async def _embed_remote(self, texts: List[str]) -> List[List[float]]:
-        """Call an OpenAI-compatible embeddings endpoint."""
-        headers = {"Content-Type": "application/json"}
+        """Call an OpenAI-compatible embeddings endpoint.
+
+        Endpoint resolution lives in ``_get_embedding_settings`` (CLI flag,
+        then env ``EMBEDDINGS_URL`` (with the ``openai`` alias); the bearer
+        token resolves to ``JINA_API_KEY`` when set, else
+        ``OPENAI_API_KEY``. Jina's ``/v1/embeddings`` API is
+        OpenAI-compatible, so no Jina-specific request shape is required.
+        """
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": resolve_openai_user_agent(),
+        }
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 

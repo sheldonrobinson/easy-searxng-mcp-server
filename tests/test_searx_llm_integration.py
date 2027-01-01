@@ -1,9 +1,9 @@
 """Integration tests for SearXNG LLM-assisted capabilities (crawl, map,
-research, research_status, highlights, legal) using a mocked TeapotLLM.
+research, research_status, highlights, legal) using a mocked inference provider.
 
-These tests verify that the SearxProvider correctly delegates to TeapotLLM
+These tests verify that the SearxProvider correctly delegates to the inference provider
 for the 6 previously unsupported capabilities, and that it gracefully
-degrades when TeapotLLM is unavailable.
+degrades when no inference provider is available.
 """
 
 import sys
@@ -30,11 +30,11 @@ from unified_search.providers.searx import SearxProvider, _LLM_SEARCH_AVAILABLE
 
 
 # ---------------------------------------------------------------------------
-# Mock TeapotLLM
+# Mock inference provider
 # ---------------------------------------------------------------------------
 
-class MockTeapotLLM:
-    """Mock TeapotLLM that returns predictable responses."""
+class MockInferenceLLM:
+    """Mock inference provider that returns predictable responses."""
 
     def __init__(self, responses=None):
         self.responses = responses or {}
@@ -55,11 +55,11 @@ class MockTeapotLLM:
 # ---------------------------------------------------------------------------
 
 class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    """Test SearXNG LLM-assisted capabilities with mocked TeapotLLM."""
+    """Test SearXNG LLM-assisted capabilities with a mocked inference provider."""
 
     def setUp(self):
         self.provider = SearxProvider(instance_url="https://searx.party")
-        self.mock_llm = MockTeapotLLM()
+        self.mock_llm = MockInferenceLLM()
         # Clear router's cached provider instances so each test's mocks are effective
         from unified_search.router import router
         router._instances.clear()
@@ -67,10 +67,10 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def _run(self, coro):
         return asyncio.get_event_loop().run_until_complete(coro)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_crawl_with_llm(self, mock_adapter_cls, mock_get_llm):
-        """crawl should use TeapotLLM to summarize page content."""
+        """crawl should use the inference provider to summarize page content."""
         mock_get_llm.return_value = self.mock_llm
 
         mock_adapter = MagicMock()
@@ -93,10 +93,10 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # LLM should have been called to summarize
         self.assertGreater(self.mock_llm.call_count, 0)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_map_with_llm(self, mock_adapter_cls, mock_get_llm):
-        """map should use TeapotLLM to organize URLs into hierarchy."""
+        """map should use the inference provider to organize URLs into hierarchy."""
         mock_get_llm.return_value = self.mock_llm
 
         # No adapter needed for map (it fetches HTML directly)
@@ -107,10 +107,10 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.url, "https://example.com")
         self.assertIsInstance(response.urls, list)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_research_with_llm(self, mock_adapter_cls, mock_get_llm):
-        """research should create a task and use TeapotLLM for synthesis."""
+        """research should create a task and use the inference provider for synthesis."""
         mock_get_llm.return_value = self.mock_llm
 
         mock_adapter = MagicMock()
@@ -146,7 +146,7 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # Give the background task a moment to run
         await asyncio.sleep(0.1)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_research_status(self, mock_adapter_cls, mock_get_llm):
         """research_status should poll task status."""
@@ -174,10 +174,10 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status_resp.task_id, task_id)
         self.assertIn(status_resp.status, ("in_progress", "completed", "failed"))
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_highlights_with_llm(self, mock_adapter_cls, mock_get_llm):
-        """highlights should use TeapotLLM to generate key insights."""
+        """highlights should use the inference provider to generate key insights."""
         mock_get_llm.return_value = self.mock_llm
 
         mock_adapter = MagicMock()
@@ -199,10 +199,10 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # Context should be generated by LLM
         self.assertIsNotNone(response.context)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_legal_with_llm(self, mock_adapter_cls, mock_get_llm):
-        """legal should use TeapotLLM to summarize legal findings."""
+        """legal should use the inference provider to summarize legal findings."""
         mock_get_llm.return_value = self.mock_llm
 
         mock_adapter = MagicMock()
@@ -222,12 +222,12 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.query, "contract law")
         self.assertIsInstance(response.results, list)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_capabilities_without_llm(self, mock_adapter_cls, mock_get_llm):
-        """When TeapotLLM is unavailable, LLM-assisted capabilities
+        """When no inference provider is available, LLM-assisted capabilities
         should degrade gracefully (non-LLM parts still work)."""
-        mock_get_llm.return_value = None  # Simulate TeapotLLM not installed
+        mock_get_llm.return_value = None  # Simulate the inference provider being unavailable
 
         mock_adapter = MagicMock()
         mock_adapter.unified_search = AsyncMock(return_value=[
@@ -245,7 +245,7 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, "in_progress")
         self.assertIsNotNone(response.task_id)
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_router_searxng_fallback_for_crawl(self, mock_adapter_cls, mock_get_llm):
         """Router should fall back to SearXNG for crawl when no API-key
@@ -270,7 +270,7 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.provider, "searxng")
         self.assertEqual(response.url, "https://example.com")
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_router_searxng_fallback_for_map(self, mock_adapter_cls, mock_get_llm):
         """Router should fall back to SearXNG for map."""
@@ -283,7 +283,7 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.provider, "searxng")
         self.assertEqual(response.url, "https://example.com")
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_router_searxng_fallback_for_research(self, mock_adapter_cls, mock_get_llm):
         """Router should fall back to SearXNG for research."""
@@ -300,7 +300,7 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.provider, "searxng")
         self.assertEqual(response.status, "in_progress")
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_router_searxng_fallback_for_highlights(self, mock_adapter_cls, mock_get_llm):
         """Router should fall back to SearXNG for highlights."""
@@ -323,7 +323,7 @@ class SearxLLMIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.provider, "searxng")
         self.assertEqual(response.query, "AI trends")
 
-    @patch("unified_search.providers.searx.get_teapot_llm")
+    @patch("unified_search.providers.searx.get_inference_provider")
     @patch("unified_search.providers.searx.SearXAdapter")
     async def test_router_searxng_fallback_for_legal(self, mock_adapter_cls, mock_get_llm):
         """Router should fall back to SearXNG for legal."""

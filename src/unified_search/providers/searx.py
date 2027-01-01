@@ -5,8 +5,14 @@ video, image, news, place, extract, and answer results as a fallback when
 Tavily/Brave/Exa are unavailable or unconfigured.
 
 Additionally, the following capabilities are implemented with LLM
-assistance via the teapotllm CTranslate2 model
-(jncraton/teapotllm-ct2-int8):
+assistance. The inference backend is selected once per process (see
+``common.inference``): when ``OPENAI_API_KEY`` is set and usable, LLM
+assistance runs on OpenAI Chat Completions (default model
+``gpt-6-luna``; override with ``OPENAI_INFERENCE_MODEL``); otherwise the
+optional local CTranslate2 model is used (selected per profile:
+lite=jncraton/Monad-ct2-int8, pro=jncraton/Qwen3.5-0.8B-ct2-int8,
+ultra=jncraton/Qwen3.5-4B-ct2-int8; override with INFERENCE_MODEL_REPO).
+Set ``INFERENCE_PROVIDER=openai|local`` to force a backend:
 
 * ``crawl``      - Fetch pages and use LLM to extract/summarize content
 * ``map``        - Discover site structure and use LLM to organize URLs
@@ -36,7 +42,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
-from common.teapot_llm import get_teapot_llm
+from common.inference import get_inference_provider
 from ..provider import BaseProvider, SearchError
 from ..types import (
     AnswerResponse,
@@ -98,19 +104,27 @@ async def _cleanup_research_tasks():
             del _research_tasks[tid]
 
 
-async def _llm_generate(prompt: str, max_tokens: int = 512, temperature: float = 0.7) -> str:
-    """Generate text using the global TeapotLLM instance."""
-    llm = get_teapot_llm()
+async def _llm_generate(prompt: str, max_tokens: int = 512) -> str:
+    """Generate text using the active inference provider.
+
+    Backend selection (see ``common.inference``): OpenAI Chat Completions
+    (default model ``gpt-6-luna``) when ``OPENAI_API_KEY`` is set and
+    usable, otherwise the local CTranslate2 model (TeapotLLM). Sampling is
+    left to the active backend's defaults; call sites should not hard-code
+    sampling parameters.
+    """
+    llm = get_inference_provider()
     if llm is None:
         raise SearchError(
-            "TeapotLLM backend is not available. Install ctranslate2, "
-            "huggingface-hub and tokenizers (pip install easy-searxng-mcp-server[llm]) "
-            "or configure a profile that provides an inference model.",
+            "No inference backend is available. Set OPENAI_API_KEY to a key "
+            "with access to OPENAI_INFERENCE_MODEL (default gpt-6-luna), or "
+            "install the local LLM extras (pip install "
+            "easy-searxng-mcp-server[llm]).",
             provider="searxng",
         )
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        None, llm.generate, prompt, max_tokens, temperature
+        None, llm.generate, prompt, max_tokens
     )
 
 
@@ -458,7 +472,7 @@ class SearxProvider(BaseProvider):
         """Crawl a website starting from ``request.url``.
 
         Fetches pages up to ``max_depth`` and ``max_breadth``, uses the
-        TeapotLLM to summarize each page's content, and returns a
+        the inference LLM to summarize each page's content, and returns a
         CrawlResponse with the summarized results.
         """
         start_url = request.url
@@ -467,7 +481,7 @@ class SearxProvider(BaseProvider):
         visited: set[str] = set()
         to_visit: List[tuple[str, int]] = [(start_url, 0)]
         results: List[Dict[str, Any]] = []
-        llm = get_teapot_llm()
+        llm = get_inference_provider()
 
         while to_visit and len(results) < max_breadth:
             current_url, depth = to_visit.pop(0)
@@ -500,7 +514,6 @@ class SearxProvider(BaseProvider):
                             f"Content:\n{_clean_text(page_text, 3000)}"
                         ),
                         max_tokens=256,
-                        temperature=0.5,
                     )
                 except Exception:
                     summary = page_text[:500]
@@ -549,7 +562,7 @@ class SearxProvider(BaseProvider):
         """Map a website's URL structure.
 
         Fetches the starting page, extracts links up to ``max_depth``,
-        and uses the TeapotLLM to organize the discovered URLs into a
+        and uses the inference LLM to organize the discovered URLs into a
         hierarchical sitemap.
         """
         start_url = request.url
@@ -558,7 +571,7 @@ class SearxProvider(BaseProvider):
         visited: set[str] = set()
         to_visit: List[tuple[str, int]] = [(start_url, 0)]
         all_urls: List[str] = []
-        llm = get_teapot_llm()
+        llm = get_inference_provider()
 
         async with __import__("aiohttp").ClientSession(
             timeout=__import__("aiohttp").ClientTimeout(total=30)
@@ -600,7 +613,6 @@ class SearxProvider(BaseProvider):
                         f"{url_list}"
                     ),
                     max_tokens=512,
-                    temperature=0.3,
                 )
                 for line in organization.splitlines():
                     line = line.strip()
@@ -626,13 +638,13 @@ class SearxProvider(BaseProvider):
         """Create an asynchronous multi-step research task.
 
         Performs multiple SearXNG searches with different query angles,
-        fetches top results, and uses the TeapotLLM to synthesize findings
+        fetches top results, and uses the inference LLM to synthesize findings
         into a comprehensive research report. Returns a task_id for polling
         via ``research_status``.
         """
         await _cleanup_research_tasks()
         task_id = f"searxng_research_{uuid.uuid4().hex[:12]}"
-        llm = get_teapot_llm()
+        llm = get_inference_provider()
 
         # Initialize task state
         async with _research_tasks_lock:
@@ -734,7 +746,6 @@ class SearxProvider(BaseProvider):
                         f"{context}"
                     ),
                     max_tokens=1024,
-                    temperature=0.5,
                 )
             elif top_results:
                 # Fallback: concatenate top result contents
@@ -811,10 +822,10 @@ class SearxProvider(BaseProvider):
         """Generate LLM-assisted highlights / LLM context.
 
         Searches for content matching ``query`` (or fetches ``urls``),
-        then uses the TeapotLLM to produce rich, citation-ready highlights
+        then uses the inference LLM to produce rich, citation-ready highlights
         and combined context text.
         """
-        llm = get_teapot_llm()
+        llm = get_inference_provider()
 
         results: List[Dict[str, Any]] = []
         context_parts: List[str] = []
@@ -869,7 +880,6 @@ class SearxProvider(BaseProvider):
                         f"{context_input}"
                     ),
                     max_tokens=512,
-                    temperature=0.5,
                 )
             except Exception:
                 context = ""
@@ -896,10 +906,10 @@ class SearxProvider(BaseProvider):
         """Search for legal & public records and summarize with LLM.
 
         Performs SearXNG searches filtered toward legal domains, then uses
-        the TeapotLLM to summarize findings into a legal-research style
+        the inference LLM to summarize findings into a legal-research style
         response with case citations and key holdings.
         """
-        llm = get_teapot_llm()
+        llm = get_inference_provider()
 
         # Augment query with legal terms
         legal_query = f"{request.query} law case statute regulation"
@@ -936,7 +946,6 @@ class SearxProvider(BaseProvider):
                         f"{context_input}"
                     ),
                     max_tokens=1024,
-                    temperature=0.3,
                 )
             except Exception:
                 summary = ""

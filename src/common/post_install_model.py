@@ -10,8 +10,8 @@ notes/profile-model-matrix.md):
          (X-ASR zh-en, int8, ~176MB), and
 - pro:   csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8
          (NeMo Parakeet TDT Ultra, int8, ~672MB), and
-- ultra: csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano
-         (Cohere Transcribe 2.0 Nano, ~1.8GB).
+- ultra: csukuangfj/sherpa-onnx-whisper-large-v3
+         (Whisper large-v3, int8, ~1.8GB).
 
 It also downloads the speaker diarization models
 (csukuangfj/sherpa-onnx-pyannote-segmentation-3-0 + the
@@ -61,11 +61,11 @@ ASR_MODELS = {
         "approx": "~672MB",
     },
     "ultra": {
-        "repo": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano",
+        "repo": "csukuangfj/sherpa-onnx-whisper-large-v3",
         "files": (
-            "cohere-encoder.onnx",
-            "cohere-decoder.onnx",
-            "tokens.txt",
+            "large-v3-encoder.int8.onnx",
+            "large-v3-decoder.int8.onnx",
+            "large-v3-tokens.txt",
         ),
         "approx": "~1.8GB",
     },

@@ -68,10 +68,10 @@ from llm_search.adapter import (
     DEFAULT_EMBEDDINGS_DIM,
     DEFAULT_LOCAL_EMBEDDINGS_MODEL,
     SHERPA_ASR_MODEL_REPO,
-    SHERPA_DIAR_EMBEDDING_FILE,
-    SHERPA_DIAR_EMBEDDING_REPO,
-    SHERPA_DIAR_SEGMENTATION_FILE,
-    SHERPA_DIAR_SEGMENTATION_REPO,
+    SHERPA_DIARIZE_EMBEDDING_FILE,
+    SHERPA_DIARIZE_EMBEDDING_REPO,
+    SHERPA_DIARIZE_SEGMENTATION_FILE,
+    SHERPA_DIARIZE_SEGMENTATION_REPO,
     SearXAdapter,
     SearXAdapterConfig,
 )
@@ -1349,18 +1349,21 @@ _MODEL_OPTION_ENV_VARS = {
     "asr_model_repo": "SHERPA_ASR_MODEL_REPO",
     "asr_model_dir": "SHERPA_ASR_MODEL_DIR",
     "asr_model_type": "SHERPA_ASR_MODEL_TYPE",
-    "diar_segmentation_model": "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
-    "diar_segmentation_dir": "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
-    "diar_segmentation_repo": "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
-    "diar_segmentation_file": "SHERPA_ASR_DIAR_SEGMENTATION_FILE",
-    "diar_embedding_model": "SHERPA_ASR_DIAR_EMBEDDING_MODEL",
-    "diar_embedding_dir": "SHERPA_ASR_DIAR_EMBEDDING_DIR",
-    "diar_embedding_repo": "SHERPA_ASR_DIAR_EMBEDDING_REPO",
-    "diar_embedding_file": "SHERPA_ASR_DIAR_EMBEDDING_FILE",
+    "diar_segmentation_model": "SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL",
+    "diar_segmentation_dir": "SHERPA_ASR_DIARIZE_SEGMENTATION_DIR",
+    "diar_segmentation_repo": "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO",
+    "diar_segmentation_file": "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE",
+    "diar_embedding_model": "SHERPA_ASR_DIARIZE_EMBEDDING_MODEL",
+    "diar_embedding_dir": "SHERPA_ASR_DIARIZE_EMBEDDING_DIR",
+    "diar_embedding_repo": "SHERPA_ASR_DIARIZE_EMBEDDING_REPO",
+    "diar_embedding_file": "SHERPA_ASR_DIARIZE_EMBEDDING_FILE",
     "inference_model_repo": "INFERENCE_MODEL_REPO",
     "inference_model_dir": "INFERENCE_MODEL_DIR",
     "inference_device": "INFERENCE_DEVICE",
     "inference_compute_type": "INFERENCE_COMPUTE_TYPE",
+    "inference_provider": "INFERENCE_PROVIDER",
+    "openai_inference_model": "OPENAI_INFERENCE_MODEL",
+    "openai_base_url": "OPENAI_BASE_URL",
 }
 
 
@@ -1478,11 +1481,11 @@ def main() -> None:
             "diarization, and inference models together. Overrides individual "
             "model options and environment variables. Profiles: "
             "lite (fast, 384-dim MiniLM-L12, x-ASR zh-en, pyannote seg, "
-            "tinyteapot LLM), "
+            "Monad LLM), "
             "pro (balanced, 768-dim Granite multilingual, Parakeet ASR, "
-            "reverb-diarization-v1, teapotllm LLM), "
-            "ultra (best quality, 1024-dim Arctic Embed, Cohere transcribe, "
-            "reverb-diarization-v2, MiniCPM5-1B LLM). "
+            "reverb-diarization-v1, Qwen3.5-0.8B LLM), "
+            "ultra (best quality, 1024-dim Arctic Embed, Whisper large-v3, "
+            "reverb-diarization-v2, Qwen3.5-4B LLM). "
             "Default: lite (uses individual options/env vars to override)."
         ),
     )
@@ -1493,8 +1496,10 @@ def main() -> None:
         default=None,
         help=(
             "Hugging Face repo of the inference LLM model "
-            "(default: jncraton/teapotllm-ct2-int8; env: INFERENCE_MODEL_REPO). "
-            "Ignored when --profile is set unless explicitly provided."
+            "(default: jncraton/Monad-ct2-int8; env: INFERENCE_MODEL_REPO). "
+            "Ignored when --profile is set unless explicitly provided. "
+            "Applies when the local inference backend is active "
+            "(see --inference-provider)."
         ),
     )
     parser.add_argument(
@@ -1512,7 +1517,7 @@ def main() -> None:
         default=None,
         choices=["cpu", "cuda", "auto"],
         help=(
-            "Device for inference model (default: cpu; env: INFERENCE_DEVICE)."
+            "Device for inference model (default: auto; env: INFERENCE_DEVICE)."
         ),
     )
     parser.add_argument(
@@ -1521,8 +1526,43 @@ def main() -> None:
         default=None,
         choices=["int8", "int16", "float16", "float32", "auto"],
         help=(
-            "Compute type for inference model (default: int8; "
+            "Compute type for inference model (default: auto; "
             "env: INFERENCE_COMPUTE_TYPE)."
+        ),
+    )
+    parser.add_argument(
+        "--inference-provider",
+        type=str,
+        default=None,
+        choices=["auto", "openai", "local"],
+        help=(
+            "Inference backend for LLM-assisted features (env: "
+            "INFERENCE_PROVIDER). 'auto' (default) uses OpenAI Chat "
+            "Completions when OPENAI_API_KEY is set and usable, otherwise "
+            "the local CTranslate2 model; 'openai' forces OpenAI (model: "
+            "OPENAI_INFERENCE_MODEL, default gpt-6-luna); 'local' forces "
+            "the local model."
+        ),
+    )
+    parser.add_argument(
+        "--openai-inference-model",
+        type=str,
+        default=None,
+        help=(
+            "OpenAI model used by the OpenAI inference provider "
+            "(env: OPENAI_INFERENCE_MODEL; default: gpt-6-luna). Also used "
+            "for the one-time probe in 'auto' mode."
+        ),
+    )
+    parser.add_argument(
+        "--openai-base-url",
+        type=str,
+        default=None,
+        help=(
+            "Base URL for the OpenAI API (env: OPENAI_BASE_URL; default: "
+            "https://api.openai.com/v1). Shared by the OpenAI inference "
+            "provider and the 'openai' EMBEDDINGS_URL alias (which resolves "
+            "to {base}/embeddings)."
         ),
     )
 
@@ -1539,8 +1579,12 @@ def main() -> None:
         type=str,
         default=None,
         help=(
-            "OpenAI-compatible embeddings endpoint URL, or 'openai' for "
-            "https://api.openai.com/v1/embeddings."
+            "OpenAI-compatible embeddings endpoint URL, or 'openai' to use "
+            "the shared OpenAI base URL ({OPENAI_BASE_URL}/embeddings; "
+            "default: https://api.openai.com/v1/embeddings). Env var: "
+            "EMBEDDINGS_URL; JINA_API_KEY, when set, is sent as the Bearer "
+            "token instead of OPENAI_API_KEY (e.g. for the Jina endpoint "
+            "https://api.jina.ai/v1/embeddings)."
         ),
     )
     parser.add_argument(
@@ -1589,13 +1633,14 @@ def main() -> None:
         "--asr-model-type",
         type=str,
         default=None,
-        choices=["transducer", "nemo_transducer", "cohere_transcribe"],
+        choices=["transducer", "nemo_transducer", "cohere_transcribe", "whisper"],
         help=(
             "Model kind (backend) of the transcription model. "
             "Defaults to auto-detection from the configured repo: "
             "'nemo_transducer' for NeMo Parakeet TDT exports, "
             "'transducer' for X-ASR exports, 'cohere_transcribe' for "
-            "Cohere Transcribe exports. Profiles select the matching "
+            "Cohere Transcribe exports, 'whisper' for Whisper exports. "
+            "Profiles select the matching "
             "kind automatically; set this only to override detection "
             "(env: SHERPA_ASR_MODEL_TYPE)."
         ),
@@ -1606,7 +1651,7 @@ def main() -> None:
         default=None,
         help=(
             "Local .onnx path of the speaker segmentation model; skips "
-            "the download (env: SHERPA_ASR_DIAR_SEGMENTATION_MODEL)."
+            "the download (env: SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL)."
         ),
     )
     model_group.add_argument(
@@ -1615,7 +1660,7 @@ def main() -> None:
         default=None,
         help=(
             "Local directory holding the speaker segmentation model "
-            "(env: SHERPA_ASR_DIAR_SEGMENTATION_DIR)."
+            "(env: SHERPA_ASR_DIARIZE_SEGMENTATION_DIR)."
         ),
     )
     model_group.add_argument(
@@ -1624,8 +1669,8 @@ def main() -> None:
         default=None,
         help=(
             "Hugging Face repo of the speaker segmentation model "
-            f"(default: {SHERPA_DIAR_SEGMENTATION_REPO}; "
-            "env: SHERPA_ASR_DIAR_SEGMENTATION_REPO)."
+            f"(default: {SHERPA_DIARIZE_SEGMENTATION_REPO}; "
+            "env: SHERPA_ASR_DIARIZE_SEGMENTATION_REPO)."
         ),
     )
     model_group.add_argument(
@@ -1634,8 +1679,8 @@ def main() -> None:
         default=None,
         help=(
             "File to download from the segmentation repo "
-            f"(default: {SHERPA_DIAR_SEGMENTATION_FILE}; "
-            "env: SHERPA_ASR_DIAR_SEGMENTATION_FILE)."
+            f"(default: {SHERPA_DIARIZE_SEGMENTATION_FILE}; "
+            "env: SHERPA_ASR_DIARIZE_SEGMENTATION_FILE)."
         ),
     )
     model_group.add_argument(
@@ -1644,7 +1689,7 @@ def main() -> None:
         default=None,
         help=(
             "Local .onnx path of the speaker embedding model; skips the "
-            "download (env: SHERPA_ASR_DIAR_EMBEDDING_MODEL)."
+            "download (env: SHERPA_ASR_DIARIZE_EMBEDDING_MODEL)."
         ),
     )
     model_group.add_argument(
@@ -1653,7 +1698,7 @@ def main() -> None:
         default=None,
         help=(
             "Local directory holding the speaker embedding model "
-            "(env: SHERPA_ASR_DIAR_EMBEDDING_DIR)."
+            "(env: SHERPA_ASR_DIARIZE_EMBEDDING_DIR)."
         ),
     )
     model_group.add_argument(
@@ -1662,8 +1707,8 @@ def main() -> None:
         default=None,
         help=(
             "Hugging Face repo of the speaker embedding model "
-            f"(default: {SHERPA_DIAR_EMBEDDING_REPO}; "
-            "env: SHERPA_ASR_DIAR_EMBEDDING_REPO)."
+            f"(default: {SHERPA_DIARIZE_EMBEDDING_REPO}; "
+            "env: SHERPA_ASR_DIARIZE_EMBEDDING_REPO)."
         ),
     )
     model_group.add_argument(
@@ -1672,8 +1717,8 @@ def main() -> None:
         default=None,
         help=(
             "File to download from the embedding repo "
-            f"(default: {SHERPA_DIAR_EMBEDDING_FILE}; "
-            "env: SHERPA_ASR_DIAR_EMBEDDING_FILE)."
+            f"(default: {SHERPA_DIARIZE_EMBEDDING_FILE}; "
+            "env: SHERPA_ASR_DIARIZE_EMBEDDING_FILE)."
         ),
     )
 
@@ -1717,9 +1762,9 @@ def main() -> None:
             "asr_model_type": "transducer",
             "diar_segmentation_repo": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
             "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
-            "inference_model_repo": "jncraton/tinyteapot-ct2-int8",
-            "inference_device": "cpu",
-            "inference_compute_type": "int8",
+            "inference_model_repo": "jncraton/Monad-ct2-int8",
+            "inference_device": "auto",
+            "inference_compute_type": "auto",
         },
         "pro": {
             "embeddings_model": "keisuke-miyako/granite-embedding-278m-multilingual-ct2-int8",
@@ -1728,20 +1773,20 @@ def main() -> None:
             "asr_model_type": "nemo_transducer",
             "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v1",
             "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
-            "inference_model_repo": "jncraton/teapotllm-ct2-int8",
-            "inference_device": "cpu",
-            "inference_compute_type": "int8",
+            "inference_model_repo": "jncraton/Qwen3.5-0.8B-ct2-int8",
+            "inference_device": "auto",
+            "inference_compute_type": "auto",
         },
         "ultra": {
             "embeddings_model": "keisuke-miyako/snowflake-arctic-embed-m-v2.0-ct2-float16",
             "embeddings_dim": 1024,
-            "asr_model_repo": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano",
-            "asr_model_type": "cohere_transcribe",
+            "asr_model_repo": "csukuangfj/sherpa-onnx-whisper-large-v3",
+            "asr_model_type": "whisper",
             "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v2",
             "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
-            "inference_model_repo": "jncraton/MiniCPM5-1B-ct2-int8",
-            "inference_device": "cpu",
-            "inference_compute_type": "int8",
+            "inference_model_repo": "jncraton/Qwen3.5-4B-ct2-int8",
+            "inference_device": "auto",
+            "inference_compute_type": "auto",
         },
     }
 

@@ -68,6 +68,70 @@ class _FakeOpener:
         return _FakeResponse(status, body)
 
 
+LEGACY_CHALLENGE_BODY = (
+    "<!doctype html><html><head>"
+    "<title>Making sure you&#39;re not a bot!</title></head><body>"
+    '<script id="anubis_challenge" type="application/json">'
+    '{"rules":{"algorithm":"fast","difficulty":1},"challenge":"cafebabe"}'
+    "</script></body></html>"
+)
+
+
+class ParseChallengeTests(unittest.TestCase):
+    """_parse_challenge handles both supported Anubis payload formats."""
+
+    def test_object_challenge_parses(self):
+        parsed = anubis._parse_challenge(CHALLENGE_BODY)
+        self.assertEqual(parsed, ("test-challenge-id", "fast", 1, "cafebabe"))
+
+    def test_legacy_string_challenge_parses(self):
+        parsed = anubis._parse_challenge(LEGACY_CHALLENGE_BODY)
+        # String challenges carry no id: empty challenge_id, the hex
+        # blob as the nonce input.
+        self.assertEqual(parsed, ("", "fast", 1, "cafebabe"))
+
+    def test_unparseable_page_returns_none(self):
+        self.assertIsNone(anubis._parse_challenge("<html><body>no challenge</body></html>"))
+
+    def test_non_integer_difficulty_returns_none(self):
+        body = (
+            '<script id="anubis_challenge" type="application/json">'
+            '{"rules":{"algorithm":"fast","difficulty":"high"},'
+            '"challenge":"cafebabe"}</script>'
+        )
+        self.assertIsNone(anubis._parse_challenge(body))
+
+    def test_regex_fallback_object_challenge_with_broken_json(self):
+        # Loosely-formed page: trailing comma breaks json.loads, but the
+        # fields can still be scraped.
+        body = (
+            '<script id="anubis_challenge" type="application/json">'
+            '{"rules":{"algorithm":"fast","difficulty":1},'
+            '"challenge":{"id":"test-challenge-id","randomData":"cafebabe"},}</script>'
+        )
+        parsed = anubis._parse_challenge(body)
+        self.assertEqual(parsed, ("test-challenge-id", "fast", 1, "cafebabe"))
+
+    def test_regex_fallback_string_challenge_with_broken_json(self):
+        body = (
+            '<script id="anubis_challenge" type="application/json">'
+            '{"rules":{"algorithm":"fast","difficulty":3},'
+            '"challenge":"deadbeef",}</script>'
+        )
+        parsed = anubis._parse_challenge(body)
+        self.assertEqual(parsed, ("", "fast", 3, "deadbeef"))
+
+    def test_regex_fallback_object_challenge_without_difficulty(self):
+        # No difficulty anywhere: the regex branch defaults it to 0
+        # (legacy regex semantics).
+        body = (
+            '<script id="anubis_challenge" type="application/json">'
+            '{"challenge":{"id":"abc","randomData":"beef"},}</script>'
+        )
+        parsed = anubis._parse_challenge(body)
+        self.assertEqual(parsed, ("abc", "fast", 0, "beef"))
+
+
 class PassChallengeRequestTests(unittest.TestCase):
     """solve_cookie must bind redir to the request path being solved."""
 

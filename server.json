@@ -29,7 +29,27 @@
         },
         {
           "name": "EMBEDDINGS_URL",
-          "description": "Optional OpenAI-compatible embeddings endpoint for result reranking",
+          "description": "Optional OpenAI-compatible embeddings endpoint used for reranking. A full /embeddings URL is used as-is (e.g. https://api.jina.ai/v1/embeddings), otherwise the client appends it; 'openai' resolves to {OPENAI_BASE_URL}/embeddings",
+          "isRequired": false
+        },
+        {
+          "name": "JINA_API_KEY",
+          "description": "Optional Bearer token for the embeddings endpoint; preferred over OPENAI_API_KEY when set (e.g. for the Jina endpoint)",
+          "isRequired": false
+        },
+        {
+          "name": "OPENAI_API_KEY",
+          "description": "Optional Bearer token for OpenAI-compatible embeddings (fallback when JINA_API_KEY is unset) and, when usable, the OpenAI inference provider (default model gpt-6-luna) for LLM-assisted features",
+          "isRequired": false
+        },
+        {
+          "name": "OPENAI_BASE_URL",
+          "description": "Optional base URL for the OpenAI API (default https://api.openai.com/v1). Shared by the OpenAI inference provider and the EMBEDDINGS_URL=openai embeddings alias ({base}/embeddings)",
+          "isRequired": false
+        },
+        {
+          "name": "OPENAI_USER_AGENT",
+          "description": "Optional User-Agent header for the OpenAI-compatible endpoint (default: a current Chrome UA; some gateways/WAFs ban default library signatures)",
           "isRequired": false
         }
       ]
