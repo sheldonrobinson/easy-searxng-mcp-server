@@ -1348,6 +1348,7 @@ def _is_stdio_pipe_error(exc: BaseException) -> bool:
 _MODEL_OPTION_ENV_VARS = {
     "asr_model_repo": "SHERPA_ASR_MODEL_REPO",
     "asr_model_dir": "SHERPA_ASR_MODEL_DIR",
+    "asr_model_type": "SHERPA_ASR_MODEL_TYPE",
     "diar_segmentation_model": "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
     "diar_segmentation_dir": "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
     "diar_segmentation_repo": "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
@@ -1356,6 +1357,10 @@ _MODEL_OPTION_ENV_VARS = {
     "diar_embedding_dir": "SHERPA_ASR_DIAR_EMBEDDING_DIR",
     "diar_embedding_repo": "SHERPA_ASR_DIAR_EMBEDDING_REPO",
     "diar_embedding_file": "SHERPA_ASR_DIAR_EMBEDDING_FILE",
+    "inference_model_repo": "INFERENCE_MODEL_REPO",
+    "inference_model_dir": "INFERENCE_MODEL_DIR",
+    "inference_device": "INFERENCE_DEVICE",
+    "inference_compute_type": "INFERENCE_COMPUTE_TYPE",
 }
 
 
@@ -1470,15 +1475,55 @@ def main() -> None:
         default=None,
         choices=["lite", "pro", "ultra"],
         help=(
-            "Select a preset profile that configures embedding, ASR, and "
-            "diarization models together. Overrides individual model options "
-            "and environment variables. Profiles: "
-            "lite (fast, 384-dim MiniLM-L12, tiny-ASR, pyannote seg), "
+            "Select a preset profile that configures embedding, ASR, "
+            "diarization, and inference models together. Overrides individual "
+            "model options and environment variables. Profiles: "
+            "lite (fast, 384-dim MiniLM-L12, x-ASR zh-en, pyannote seg, "
+            "tinyteapot LLM), "
             "pro (balanced, 768-dim Granite multilingual, Parakeet ASR, "
-            "reverb-diarization-v1), "
+            "reverb-diarization-v1, teapotllm LLM), "
             "ultra (best quality, 1024-dim Arctic Embed, Cohere transcribe, "
-            "reverb-diarization-v2). "
+            "reverb-diarization-v2, MiniCPM5-1B LLM). "
             "Default: lite (uses individual options/env vars to override)."
+        ),
+    )
+
+    parser.add_argument(
+        "--inference-model-repo",
+        type=str,
+        default=None,
+        help=(
+            "Hugging Face repo of the inference LLM model "
+            "(default: jncraton/teapotllm-ct2-int8; env: INFERENCE_MODEL_REPO). "
+            "Ignored when --profile is set unless explicitly provided."
+        ),
+    )
+    parser.add_argument(
+        "--inference-model-dir",
+        type=str,
+        default=None,
+        help=(
+            "Local directory holding the inference model files; overrides "
+            "the repo (env: INFERENCE_MODEL_DIR)."
+        ),
+    )
+    parser.add_argument(
+        "--inference-device",
+        type=str,
+        default=None,
+        choices=["cpu", "cuda", "auto"],
+        help=(
+            "Device for inference model (default: cpu; env: INFERENCE_DEVICE)."
+        ),
+    )
+    parser.add_argument(
+        "--inference-compute-type",
+        type=str,
+        default=None,
+        choices=["int8", "int16", "float16", "float32", "auto"],
+        help=(
+            "Compute type for inference model (default: int8; "
+            "env: INFERENCE_COMPUTE_TYPE)."
         ),
     )
 
@@ -1539,6 +1584,21 @@ def main() -> None:
             "Local directory holding the transcription model files "
             "(encoder/decoder/joiner/tokens); overrides the repo "
             "(env: SHERPA_ASR_MODEL_DIR, legacy NEMO_ASR_MODEL_DIR)."
+        ),
+    )
+    model_group.add_argument(
+        "--asr-model-type",
+        type=str,
+        default=None,
+        choices=["transducer", "nemo_transducer", "cohere_transcribe"],
+        help=(
+            "Model kind (backend) of the transcription model. "
+            "Defaults to auto-detection from the configured repo: "
+            "'nemo_transducer' for NeMo Parakeet TDT exports, "
+            "'transducer' for X-ASR exports, 'cohere_transcribe' for "
+            "Cohere Transcribe exports. Profiles select the matching "
+            "kind automatically; set this only to override detection "
+            "(env: SHERPA_ASR_MODEL_TYPE)."
         ),
     )
     model_group.add_argument(
@@ -1658,23 +1718,35 @@ def main() -> None:
         "lite": {
             "embeddings_model": "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8",
             "embeddings_dim": 384,
-            "asr_model_repo": "sherpa-onnx-tiny-asr-zipformer-en-pt-it-es-int8",
+            "asr_model_repo": "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
+            "asr_model_type": "transducer",
             "diar_segmentation_repo": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
             "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+            "inference_model_repo": "jncraton/tinyteapot-ct2-int8",
+            "inference_device": "cpu",
+            "inference_compute_type": "int8",
         },
         "pro": {
             "embeddings_model": "keisuke-miyako/granite-embedding-278m-multilingual-ct2-int8",
             "embeddings_dim": 768,
             "asr_model_repo": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+            "asr_model_type": "nemo_transducer",
             "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v1",
             "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+            "inference_model_repo": "jncraton/teapotllm-ct2-int8",
+            "inference_device": "cpu",
+            "inference_compute_type": "int8",
         },
         "ultra": {
             "embeddings_model": "keisuke-miyako/snowflake-arctic-embed-m-v2.0-ct2-float16",
             "embeddings_dim": 1024,
             "asr_model_repo": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano",
+            "asr_model_type": "cohere_transcribe",
             "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v2",
             "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+            "inference_model_repo": "jncraton/MiniCPM5-1B-ct2-int8",
+            "inference_device": "cpu",
+            "inference_compute_type": "int8",
         },
     }
 
@@ -1691,6 +1763,15 @@ def main() -> None:
             continue  # Skip profile embedding settings for remote endpoints
         if getattr(args, key.replace('-', '_'), None) is None:
             setattr(args, key.replace('-', '_'), val)
+
+    # Apply profile inference model settings to environment for TeapotLLM
+    # (TeapotLLM reads from env vars at initialization time)
+    if "inference_model_repo" in preset and args.inference_model_repo is None:
+        os.environ["INFERENCE_MODEL_REPO"] = preset["inference_model_repo"]
+    if "inference_device" in preset and args.inference_device is None:
+        os.environ["INFERENCE_DEVICE"] = preset["inference_device"]
+    if "inference_compute_type" in preset and args.inference_compute_type is None:
+        os.environ["INFERENCE_COMPUTE_TYPE"] = preset["inference_compute_type"]
 
     # Determine embeddings configuration
     if args.embeddings_url:

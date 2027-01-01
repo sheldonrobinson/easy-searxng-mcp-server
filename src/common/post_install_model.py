@@ -2,24 +2,30 @@
 """Post-install script to download the sherpa-onnx ASR models.
 
 This script is run after pip install when the audio-transcription extra
-is enabled. It downloads:
+is enabled. It downloads the ASR model for the PROFILE in effect
+(``PROFILE`` env var, defaulting to ``lite`` — see
+notes/profile-model-matrix.md):
 
-- the int8 ONNX export of NVIDIA Parakeet TDT 0.6b
-  (csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8, ~670MB) used
-  for audio transcription, and
-- the speaker diarization models
-  (csukuangfj/sherpa-onnx-pyannote-segmentation-3-0 + the
-  3D-Speaker CAM++ embedding from welcomyou/campplus-3dspeaker-200k-onnx,
-  ~34MB combined) used when transcription is launched with
-  SHERPA_ASR_DIARIZE=1. The embedding model is a raw ONNX export;
-  the metadata records sherpa-onnx requires are appended after
-  the download.
+- lite:  csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03
+         (X-ASR zh-en, int8, ~176MB), and
+- pro:   csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8
+         (NeMo Parakeet TDT Ultra, int8, ~672MB), and
+- ultra: csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano
+         (Cohere Transcribe 2.0 Nano, ~1.8GB).
 
-Both come from Hugging Face into the models/ directory so that audio
-transcription works offline. The previous NeMo backend downloaded a
-~2.4GB model and required the torch stack at runtime.
+It also downloads the speaker diarization models
+(csukuangfj/sherpa-onnx-pyannote-segmentation-3-0 + the
+3D-Speaker CAM++ embedding from welcomyou/campplus-3dspeaker-200k-onnx,
+~34MB combined) used when transcription is launched with diarization
+enabled (SHERPA_ASR_DIARIZE=1, or diarize=True when valid models are
+present). The embedding model is a raw ONNX export; the metadata
+records sherpa-onnx requires are appended after the download.
+
+Everything comes from Hugging Face into the models/ directory so that
+audio transcription works offline.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -29,14 +35,41 @@ except ImportError:  # run as a plain script (setup.py post-install)
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from common.onnx_metadata import ensure_sherpa_embedding_metadata
 
-MODEL_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
-MODEL_FILES = (
-    "encoder.int8.onnx",
-    "encoder.int8.weights",
-    "decoder.int8.onnx",
-    "joiner.int8.onnx",
-    "tokens.txt",
-)
+DEFAULT_PROFILE = "lite"
+
+# ASR model per profile (see notes/profile-model-matrix.md).
+# ``cache_dir`` matches _SherpaOnnxASR._bundled_dir_for_repo().
+ASR_MODELS = {
+    "lite": {
+        "repo": "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
+        "files": (
+            "encoder-epoch-99-avg-1.int8.onnx",
+            "decoder-epoch-99-avg-1.onnx",
+            "joiner-epoch-99-avg-1.int8.onnx",
+            "tokens.txt",
+        ),
+        "approx": "~176MB",
+    },
+    "pro": {
+        "repo": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+        "files": (
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+        ),
+        "approx": "~672MB",
+    },
+    "ultra": {
+        "repo": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano",
+        "files": (
+            "cohere-encoder.onnx",
+            "cohere-decoder.onnx",
+            "tokens.txt",
+        ),
+        "approx": "~1.8GB",
+    },
+}
 
 # (repo_id, filename, cache dir name, needs sherpa-onnx metadata patch)
 DIAR_MODELS = (
@@ -55,30 +88,44 @@ DIAR_MODELS = (
 )
 
 
+def _asr_cache_dir(repo_id):
+    return "models--" + (repo_id or "").strip().replace("/", "--")
+
+
 def ensure_asr_model(project_root, snapshot_download):
-    """Download the ~670MB Parakeet ASR model when missing.
+    """Download the ASR model for the active profile when missing.
 
     Returns a process exit code.
     """
-    model_dir = project_root / "models" / (
-        "models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
-    )
+    profile = (os.getenv("PROFILE") or DEFAULT_PROFILE).strip().lower()
+    spec = ASR_MODELS.get(profile)
+    if spec is None:
+        print(
+            f"[post-install] Unknown PROFILE={profile!r}; "
+            f"expected one of {', '.join(sorted(ASR_MODELS))}. Using {DEFAULT_PROFILE!r}."
+        )
+        profile = DEFAULT_PROFILE
+        spec = ASR_MODELS[profile]
+
+    repo_id = spec["repo"]
+    model_files = spec["files"]
+    model_dir = project_root / "models" / _asr_cache_dir(repo_id)
 
     # Skip if the model is already complete
-    expected = [model_dir / name for name in MODEL_FILES]
+    expected = [model_dir / name for name in model_files]
     if all(p.exists() and p.stat().st_size > 0 for p in expected):
         print(f"[post-install] ASR model already exists at {model_dir}, skipping download.")
         return 0
 
-    print(f"[post-install] Downloading ASR model from Hugging Face ({MODEL_REPO})...")
-    print(f"[post-install] Target directory: {model_dir} (~670MB)")
+    print(f"[post-install] Downloading {profile} ASR model from Hugging Face ({repo_id})...")
+    print(f"[post-install] Target directory: {model_dir} ({spec['approx']})")
 
     try:
         model_dir.mkdir(parents=True, exist_ok=True)
         snapshot_download(
-            repo_id=MODEL_REPO,
+            repo_id=repo_id,
             local_dir=str(model_dir),
-            allow_patterns=list(MODEL_FILES),
+            allow_patterns=list(model_files),
         )
         print(f"[post-install] ASR model downloaded successfully to {model_dir}")
         return 0

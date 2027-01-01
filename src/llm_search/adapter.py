@@ -90,6 +90,48 @@ def _asr_model_repo():
     return _env_or_default("SHERPA_ASR_MODEL_REPO", SHERPA_ASR_MODEL_REPO)
 
 
+# ASR model kinds understood by the sherpa-onnx backends.
+ASR_MODEL_TYPES = ("transducer", "nemo_transducer", "cohere_transcribe")
+
+
+def _asr_model_type():
+    """Model kind (backend) for the configured ASR model.
+
+    Precedence: the ``SHERPA_ASR_MODEL_TYPE`` environment variable,
+    then inference from the configured repo id. Repositories whose
+    name contains ``cohere`` map to ``cohere_transcribe`` (the Cohere
+    Transcribe 2.0 Nano export used by the ultra profile); the X-ASR
+    repositories map to a plain ``transducer``; everything else
+    defaults to ``nemo_transducer`` for backward compatibility with
+    the NeMo Parakeet TDT exports (the module-level default and the
+    pro profile).
+    """
+    explicit = (os.getenv("SHERPA_ASR_MODEL_TYPE") or "").strip().lower()
+    if explicit:
+        aliases = {
+            "x-asr": "transducer",
+            "x_asr": "transducer",
+            "xasr": "transducer",
+            "cohere": "cohere_transcribe",
+            "cohere_transcribe_2": "cohere_transcribe",
+            "nemo": "nemo_transducer",
+            "nemo-transducer": "nemo_transducer",
+        }
+        explicit = aliases.get(explicit, explicit)
+        if explicit not in ASR_MODEL_TYPES:
+            raise ValueError(
+                f"Unsupported SHERPA_ASR_MODEL_TYPE={explicit!r}. "
+                f"Expected one of: {', '.join(ASR_MODEL_TYPES)}."
+            )
+        return explicit
+    repo = (_asr_model_repo() or "").strip().lower()
+    if "cohere" in repo:
+        return "cohere_transcribe"
+    if "x-asr" in repo or "x_asr" in repo:
+        return "transducer"
+    return "nemo_transducer"
+
+
 def _diar_segmentation_repo():
     """Speaker segmentation model repo.
 
@@ -266,12 +308,19 @@ def load_searx_config(
 
 
 class _SherpaOnnxASR:
-    """Audio/video transcription using sherpa-onnx with NVIDIA Parakeet.
+    """Audio/video transcription using sherpa-onnx.
 
-    Runs the int8 ONNX export of Parakeet TDT 0.6b (repo
-    ``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8``, ~670MB)
-    fully offline through sherpa-onnx/onnxruntime. Replaces the previous
-    NeMo toolkit backend, which required torch and a ~2.4GB model.
+    Fully offline transcription through sherpa-onnx/onnxruntime. The
+    default int8 ONNX export is NVIDIA Parakeet TDT 0.6b (repo
+    ``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8``,
+    ~670MB, ``nemo_transducer``). The configured model repo selects the
+    backend via ``_asr_model_type()``: NeMo Parakeet TDT exports
+    (including the pro profile's parakeet-tdt-0.6b-ultra-int8) load as
+    ``nemo_transducer``; the lite profile's X-ASR export loads as a
+    plain ``transducer``; the ultra profile's Cohere Transcribe 2.0
+    Nano export loads via ``from_cohere_transcribe``. Override the
+    detection with ``SHERPA_ASR_MODEL_TYPE`` (``transducer`` |
+    ``nemo_transducer`` | ``cohere_transcribe``).
 
     Video files are processed by extracting the audio track with MoviePy
     before transcription.
@@ -353,6 +402,8 @@ class _SherpaOnnxASR:
 
     def __init__(self):
         self._model = None
+        # Resolved by ``_get_model`` from the configured repo/env.
+        self._model_kind = None
         # Model selection: env/CLI-configurable repo; a local
         # directory override wins over the repo-derived cache dir.
         self._model_repo = _asr_model_repo()
@@ -384,16 +435,23 @@ class _SherpaOnnxASR:
         )
 
     @classmethod
-    def _find_model_files(cls, model_dir):
-        """Locate encoder/decoder/joiner/tokens files under ``model_dir``.
+    def _find_model_files(cls, model_dir, model_type=None):
+        """Locate the model files under ``model_dir``.
 
-        Returns a dict with keys ``encoder``, ``decoder``, ``joiner``,
-        ``tokens``, or ``None`` when the directory does not hold a
-        complete model. Globs keep this working for int8 and fp32 exports
-        (e.g. ``encoder.fp32.onnx``); onnxruntime picks up external
-        weights (``encoder.int8.weights``) automatically when they sit
-        next to the encoder file.
+        Returns a dict with keys ``encoder``, ``decoder`` and ``tokens``
+        (plus ``joiner`` for transducer families), or ``None`` when the
+        directory does not hold a complete model. Globs keep this working
+        for int8 and fp32 exports (e.g. ``encoder.fp32.onnx`` or
+        ``encoder-epoch-99-avg-1.int8.onnx``); onnxruntime picks up
+        external weights (``encoder.int8.weights``) automatically when
+        they sit next to the encoder file.
+
+        ``model_type`` selects the file layout; it defaults to
+        ``_asr_model_type()`` (env/inference). The Cohere Transcribe
+        export ships ``cohere-encoder*.onnx``/``cohere-decoder*.onnx``
+        and no joiner.
         """
+        kind = model_type or _asr_model_type()
         directory = Path(model_dir)
         if not directory.is_dir():
             return None
@@ -401,6 +459,14 @@ class _SherpaOnnxASR:
         def _first(pattern):
             matches = sorted(directory.glob(pattern))
             return str(matches[0]) if matches else None
+
+        if kind == "cohere_transcribe":
+            files = {
+                "encoder": _first("cohere-encoder*.onnx"),
+                "decoder": _first("cohere-decoder*.onnx"),
+                "tokens": _first("tokens.txt"),
+            }
+            return files if all(files.values()) else None
 
         files = {
             "encoder": _first("encoder*.onnx"),
@@ -418,25 +484,35 @@ class _SherpaOnnxASR:
             # pulls in the onnxruntime stack at module load time.
             import sherpa_onnx
 
-            files = self._find_model_files(self._model_dir)
+            kind = _asr_model_type()
+            files = self._find_model_files(self._model_dir, kind)
             if files is None:
-                files = self._download_model_files()
-            self._model = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=files["encoder"],
-                decoder=files["decoder"],
-                joiner=files["joiner"],
-                tokens=files["tokens"],
-                model_type="nemo_transducer",
-            )
+                files = self._download_model_files(kind)
+            if kind == "cohere_transcribe":
+                self._model = sherpa_onnx.OfflineRecognizer.from_cohere_transcribe(
+                    encoder=files["encoder"],
+                    decoder=files["decoder"],
+                    tokens=files["tokens"],
+                )
+            else:
+                self._model = sherpa_onnx.OfflineRecognizer.from_transducer(
+                    encoder=files["encoder"],
+                    decoder=files["decoder"],
+                    joiner=files["joiner"],
+                    tokens=files["tokens"],
+                    model_type=kind,
+                )
+            self._model_kind = kind
         return self._model
 
-    def _download_model_files(self):
+    def _download_model_files(self, model_type=None):
         """Download the ASR model files into the model directory.
 
         Covers installs where the post-install download did not run (or
         targeted a different directory). Raises an actionable error when
         the ``huggingface-hub`` package is unavailable.
         """
+        kind = model_type or _asr_model_type()
         repo_id = _asr_model_repo()
         try:
             from huggingface_hub import snapshot_download
@@ -451,19 +527,32 @@ class _SherpaOnnxASR:
             ) from exc
 
         # Glob patterns keep the download working for int8 and fp32
-        # exports of any configured repo (SHERPA_ASR_MODEL_FILES lists
-        # the default repo's exact layout and stays in use by the
-        # post-install script).
-        allow_patterns = [
-            "encoder*.onnx",
-            "encoder*.weights",
-            "decoder*.onnx",
-            "joiner*.onnx",
-            "tokens.txt",
-        ]
-        size_hint = (
-            "~670MB " if repo_id == SHERPA_ASR_MODEL_REPO else ""
-        )
+        # exports of any configured repo.
+        if kind == "cohere_transcribe":
+            allow_patterns = [
+                "cohere-encoder*.onnx",
+                "cohere-encoder*.onnx.data",
+                "cohere-decoder*.onnx",
+                "tokens.txt",
+            ]
+        else:
+            allow_patterns = [
+                "encoder*.onnx",
+                "encoder*.onnx.data",
+                "encoder*.weights",
+                "decoder*.onnx",
+                "joiner*.onnx",
+                "tokens.txt",
+                "bpe.model",
+                "bpe.vocab",
+            ]
+        size_hints = {
+            SHERPA_ASR_MODEL_REPO: "~670MB ",
+            "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8": "~672MB ",
+            "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03": "~176MB ",
+            "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano": "~1.8GB ",
+        }
+        size_hint = size_hints.get(repo_id, "")
         print(
             f"[asr] Downloading {repo_id} {size_hint}"
             f"into {self._model_dir} ...",
@@ -475,7 +564,7 @@ class _SherpaOnnxASR:
             local_dir=self._model_dir,
             allow_patterns=allow_patterns,
         )
-        files = self._find_model_files(self._model_dir)
+        files = self._find_model_files(self._model_dir, kind)
         if files is None:
             raise RuntimeError(
                 "ASR model download finished but the expected files are "
@@ -1068,16 +1157,28 @@ class _SherpaOnnxASR:
     ) -> str:
         """Transcribe an audio file on disk and format the transcript.
 
-        ``language`` is accepted for call compatibility and ignored: the
-        Parakeet TDT redux model auto-detects its languages (English,
-        German, Spanish, French). Pass ``diarize=True`` (or set
-        ``SHERPA_ASR_DIARIZE=1``) to label speaker turns;
-        ``num_speakers`` (or ``SHERPA_ASR_NUM_SPEAKERS``) forces the
-        cluster count.
+        ``language`` selects the spoken language for the Cohere
+        Transcribe 2.0 Nano backend (the ultra profile): a 14-language
+        code such as ``en``/``zh`` (the default, also configurable via
+        ``SHERPA_ASR_LANGUAGE``). The transducer backends (Parakeet TDT
+        / X-ASR) are language-agnostic and ignore it. Pass
+        ``diarize=True`` (or set ``SHERPA_ASR_DIARIZE=1``) to label
+        speaker turns; ``num_speakers`` (or
+        ``SHERPA_ASR_NUM_SPEAKERS``) forces the cluster count.
         """
         samples, sample_rate = self._load_audio_samples(path)
         model = self._get_model()
         stream = model.create_stream()
+        if (getattr(self, "_model_kind", None) or _asr_model_type()) == "cohere_transcribe":
+            lang = (
+                language
+                or os.getenv("SHERPA_ASR_LANGUAGE")
+                or "en"
+            ).strip() or "en"
+            try:
+                stream.set_option("language", lang)
+            except Exception:  # pylint: disable=broad-except
+                pass
         stream.accept_waveform(sample_rate, samples)
         model.decode_stream(stream)
         result = stream.result

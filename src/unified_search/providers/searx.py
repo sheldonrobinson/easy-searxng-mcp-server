@@ -105,7 +105,8 @@ async def _llm_generate(prompt: str, max_tokens: int = 512, temperature: float =
         raise SearchError(
             "TeapotLLM backend is not available. Install ctranslate2 and "
             "huggingface-hub (pip install easy-searxng-mcp-server[llm]) and "
-            "set TEAPOT_MODEL_REPO to jncraton/teapotllm-ct2-int8.",
+            "set INFERENCE_MODEL_REPO to jncraton/teapotllm-ct2-int8 "
+            "(TEAPOT_MODEL_REPO is still accepted for backward compatibility).",
             provider="searxng",
         )
     loop = asyncio.get_running_loop()

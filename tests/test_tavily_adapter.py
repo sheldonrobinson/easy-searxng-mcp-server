@@ -1043,10 +1043,13 @@ class ModelConfigTests(unittest.TestCase):
                     calls[0]["allow_patterns"],
                     [
                         "encoder*.onnx",
+                        "encoder*.onnx.data",
                         "encoder*.weights",
                         "decoder*.onnx",
                         "joiner*.onnx",
                         "tokens.txt",
+                        "bpe.model",
+                        "bpe.vocab",
                     ],
                 )
                 self.assertEqual(calls[0]["local_dir"], asr._model_dir)
@@ -1379,6 +1382,118 @@ class DailymotionTranscriptTests(unittest.TestCase):
             "https://www.dailymotion.com/video/x7k6j2k", None
         )
 
+
+class AsrModelKindTests(unittest.TestCase):
+    """Model-kind (backend) resolution and Cohere file discovery."""
+
+    def test_default_kind_is_nemo_transducer(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
+            os.environ.pop("SHERPA_ASR_MODEL_REPO", None)
+            self.assertEqual(adapter._asr_model_type(), "nemo_transducer")
+
+    def test_xasr_repo_detects_transducer(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
+            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+                "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-"
+                "zh-en-punct-int8-2026-06-03"
+            )
+            self.assertEqual(adapter._asr_model_type(), "transducer")
+
+    def test_cohere_repo_detects_cohere_transcribe(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
+            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+                "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano"
+            )
+            self.assertEqual(adapter._asr_model_type(), "cohere_transcribe")
+
+    def test_parakeet_ultra_repo_detects_nemo_transducer(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
+            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+                "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8"
+            )
+            self.assertEqual(adapter._asr_model_type(), "nemo_transducer")
+
+    def test_explicit_model_type_overrides_repo_inference(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+                "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano"
+            )
+            os.environ["SHERPA_ASR_MODEL_TYPE"] = "transducer"
+            self.assertEqual(adapter._asr_model_type(), "transducer")
+
+    def test_invalid_model_type_raises_value_error(self):
+        import os
+
+        with patch.dict(os.environ):
+            os.environ["SHERPA_ASR_MODEL_TYPE"] = "bogus"
+            with self.assertRaises(ValueError):
+                adapter._asr_model_type()
+
+    def test_find_model_files_cohere_layout(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in (
+                "cohere-encoder.int8.onnx",
+                "cohere-decoder.int8.onnx",
+                "tokens.txt",
+            ):
+                Path(tmp, name).write_bytes(b"x")
+
+            files = adapter._SherpaOnnxASR._find_model_files(
+                tmp, "cohere_transcribe"
+            )
+
+        self.assertIsNotNone(files)
+        self.assertTrue(files["encoder"].endswith("cohere-encoder.int8.onnx"))
+        self.assertTrue(files["decoder"].endswith("cohere-decoder.int8.onnx"))
+        self.assertTrue(files["tokens"].endswith("tokens.txt"))
+        self.assertNotIn("joiner", files)
+
+    def test_find_model_files_cohere_requires_decoder(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cohere-encoder.int8.onnx").write_bytes(b"x")
+            Path(tmp, "tokens.txt").write_bytes(b"x")
+            self.assertIsNone(
+                adapter._SherpaOnnxASR._find_model_files(
+                    tmp, "cohere_transcribe"
+                )
+            )
+
+    def test_find_model_files_xasr_epoch_filenames(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in (
+                "encoder-epoch-99-avg-1.int8.onnx",
+                "decoder-epoch-99-avg-1.onnx",
+                "joiner-epoch-99-avg-1.int8.onnx",
+                "tokens.txt",
+            ):
+                Path(tmp, name).write_bytes(b"x")
+
+            files = adapter._SherpaOnnxASR._find_model_files(tmp, "transducer")
+
+        self.assertIsNotNone(files)
+        self.assertTrue(files["encoder"].endswith("encoder-epoch-99-avg-1.int8.onnx"))
+        self.assertTrue(files["decoder"].endswith("decoder-epoch-99-avg-1.onnx"))
+        self.assertTrue(files["joiner"].endswith("joiner-epoch-99-avg-1.int8.onnx"))
 
 if __name__ == "__main__":
     unittest.main()

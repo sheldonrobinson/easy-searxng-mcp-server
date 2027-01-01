@@ -100,12 +100,46 @@ class ModelOptionTests(unittest.TestCase):
         for flag in (
             "--asr-model-repo",
             "--asr-model-dir",
+            "--asr-model-type",
             "--diar-segmentation-model",
             "--diar-segmentation-repo",
             "--diar-embedding-model",
             "--diar-embedding-repo",
         ):
             self.assertIn(flag, output)
+
+class ProfilePresetTests(unittest.TestCase):
+    """Profile presets match notes/profile-model-matrix.md."""
+
+    def test_profile_asr_and_inference_entries_match_matrix(self):
+        source = Path(main.__file__).read_text(encoding="utf-8")
+        for expected in (
+            '"asr_model_repo": "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"',
+            '"asr_model_type": "transducer"',
+            '"asr_model_repo": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8"',
+            '"asr_model_type": "nemo_transducer"',
+            '"asr_model_repo": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano"',
+            '"asr_model_type": "cohere_transcribe"',
+            '"inference_model_repo": "jncraton/tinyteapot-ct2-int8"',
+            '"inference_model_repo": "jncraton/teapotllm-ct2-int8"',
+            '"inference_model_repo": "jncraton/MiniCPM5-1B-ct2-int8"',
+            '"embeddings_model": "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8"',
+            '"embeddings_model": "keisuke-miyako/granite-embedding-278m-multilingual-ct2-int8"',
+            '"embeddings_model": "keisuke-miyako/snowflake-arctic-embed-m-v2.0-ct2-float16"',
+            '"embeddings_dim": 384',
+            '"embeddings_dim": 768',
+            '"embeddings_dim": 1024',
+            '"diar_segmentation_repo": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0"',
+            '"diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v1"',
+            '"diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v2"',
+        ):
+            self.assertIn(expected, source)
+
+    def test_model_option_env_vars_map_model_type(self):
+        self.assertEqual(
+            main._MODEL_OPTION_ENV_VARS["asr_model_type"],
+            "SHERPA_ASR_MODEL_TYPE",
+        )
 
 if __name__ == "__main__":
     unittest.main()
