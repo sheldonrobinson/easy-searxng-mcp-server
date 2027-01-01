@@ -42,19 +42,12 @@ except ImportError:
 
 # sherpa-onnx ASR is imported lazily (inside _SherpaOnnxASR._get_model) so
 # that importing this module never pulls in the onnxruntime stack at module
-# load time. The transcriber runs the int8 ONNX export of NVIDIA Parakeet
-# TDT 0.6b (csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8,
-# ~670MB) instead of the NeMo toolkit backend, which required torch and a
-# ~2.4GB model.
+# load time. The transcriber runs a sherpa-onnx int8 ONNX ASR model; the
+# default follows the lite profile (csukuangfj2/sherpa-onnx-x-asr-zipformer-
+# transducer-zh-en-punct-int8-2026-06-03, ~176MB). Override with
+# SHERPA_ASR_MODEL_REPO or the active profile.
 SHERPA_ASR_MODEL_REPO = (
-    "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8"
-)
-SHERPA_ASR_MODEL_FILES = (
-    "encoder.int8.onnx",
-    "encoder.int8.weights",
-    "decoder.int8.onnx",
-    "joiner.int8.onnx",
-    "tokens.txt",
+    "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
 )
 
 # Speaker diarization models (opt-in via SHERPA_ASR_DIARIZE=1). The
@@ -77,9 +70,9 @@ _SHERPA_DIAR_TRUTHY = {"1", "true", "yes", "on"}
 def _env_or_default(env_name, default):
     """Read a model-config env var, falling back to ``default``.
 
-    Command-line options are mapped onto these environment
-    variables by ``main._apply_model_options``, so the adapter
-    only ever reads one source here.
+    Command-line options (or profile presets) are mapped onto these
+    environment variables by ``main._apply_model_options``, so the
+    adapter only ever reads one source here.
     """
     value = (os.getenv(env_name) or "").strip()
     return value or default
@@ -102,9 +95,8 @@ def _asr_model_type():
     name contains ``cohere`` map to ``cohere_transcribe`` (the Cohere
     Transcribe 2.0 Nano export used by the ultra profile); the X-ASR
     repositories map to a plain ``transducer``; everything else
-    defaults to ``nemo_transducer`` for backward compatibility with
-    the NeMo Parakeet TDT exports (the module-level default and the
-    pro profile).
+    defaults to ``nemo_transducer`` for the NeMo Parakeet TDT exports
+    (including the pro profile).
     """
     explicit = (os.getenv("SHERPA_ASR_MODEL_TYPE") or "").strip().lower()
     if explicit:
@@ -311,9 +303,9 @@ class _SherpaOnnxASR:
     """Audio/video transcription using sherpa-onnx.
 
     Fully offline transcription through sherpa-onnx/onnxruntime. The
-    default int8 ONNX export is NVIDIA Parakeet TDT 0.6b (repo
-    ``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8``,
-    ~670MB, ``nemo_transducer``). The configured model repo selects the
+    default int8 ONNX export follows the lite profile (repo
+    ``csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03``,
+    ~176MB, ``transducer``). The configured model repo selects the
     backend via ``_asr_model_type()``: NeMo Parakeet TDT exports
     (including the pro profile's parakeet-tdt-0.6b-ultra-int8) load as
     ``nemo_transducer``; the lite profile's X-ASR export loads as a
@@ -332,7 +324,7 @@ class _SherpaOnnxASR:
         "..",
         "..",
         "models",
-        "models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+        "models--csukuangfj2--sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
     )
 
     # Bundled diarization model directories (relative to package)
@@ -407,10 +399,7 @@ class _SherpaOnnxASR:
         # Model selection: env/CLI-configurable repo; a local
         # directory override wins over the repo-derived cache dir.
         self._model_repo = _asr_model_repo()
-        configured_dir = (
-            os.getenv("SHERPA_ASR_MODEL_DIR")
-            or os.getenv("NEMO_ASR_MODEL_DIR")  # legacy alias
-        )
+        configured_dir = os.getenv("SHERPA_ASR_MODEL_DIR")
         if configured_dir:
             self._model_dir = configured_dir
         elif os.getenv("SHERPA_ASR_MODEL_REPO"):
@@ -547,9 +536,8 @@ class _SherpaOnnxASR:
                 "bpe.vocab",
             ]
         size_hints = {
-            SHERPA_ASR_MODEL_REPO: "~670MB ",
-            "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8": "~672MB ",
             "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03": "~176MB ",
+            "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8": "~672MB ",
             "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano": "~1.8GB ",
         }
         size_hint = size_hints.get(repo_id, "")
@@ -846,7 +834,7 @@ class _SherpaOnnxASR:
     def _join_tokens(tokens):
         """Rebuild text from ASR subword tokens.
 
-        The Parakeet tokenizer marks word starts with a leading space
+        NeMo Parakeet TDT tokenizers mark word starts with a leading space
         (or the SentencePiece marker U+2581); continuation pieces and
         punctuation attach directly. Special tokens (``<|...|>``) carry
         timestamps but no text and are skipped.
@@ -1873,12 +1861,10 @@ class SearXAdapter:
 
     def __init__(
         self,
-        api_key: str = "",
         search_func: Optional[Any] = None,
         config: Optional[SearXAdapterConfig] = None,
         instance_url: Optional[str] = None,
     ):
-        self.api_key = api_key  # Not used, but kept for compatibility
         self._search_func = search_func
         self._config = config  # Stored for future use; crawl() takes all params explicitly
         # When bound to a specific SearXNG instance (pool member), use that
@@ -1905,8 +1891,8 @@ class SearXAdapter:
 
         YouTube and Dailymotion video URLs are transcribed via
         youtube-transcript-api (with yt-dlp + sherpa-onnx ASR fallback).
-        Audio/video file inputs are transcribed with sherpa-onnx Parakeet
-        ASR before Xberg document extraction, so spoken content is
+        Audio/video file inputs are transcribed with sherpa-onnx ASR
+        before Xberg document extraction, so spoken content is
         captured as text.
         """
         # YouTube / Dailymotion video URL transcription (URL-based, ignores body).

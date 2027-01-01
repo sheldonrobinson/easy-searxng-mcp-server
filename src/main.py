@@ -1290,7 +1290,7 @@ def _start_auto_select_async(
 
     ``top_n`` instances are resolved so the unified router can build a
     fallback / load-balancing pool; the single best instance is still bound
-    to the (legacy) single-instance search port.
+    to the single-instance search port.
     """
 
     def _resolve_auto():
@@ -1365,19 +1365,18 @@ _MODEL_OPTION_ENV_VARS = {
 
 
 def _apply_model_options(args) -> None:
-    """Export speech-model CLI options into the environment.
+    """Export resolved model options into the environment.
 
     The transcriber reads its model configuration lazily from
-    environment variables, so mapping CLI options onto the same
-    variables keeps a single resolution path: CLI option >
-    environment variable > built-in default. Unset options leave any
-    environment value in place.
+    environment variables, so mapping the resolved options (CLI or
+    profile) onto the same variables keeps a single resolution
+    path. Unset options leave any environment value in place.
     """
     for arg_name, env_name in _MODEL_OPTION_ENV_VARS.items():
         value = getattr(args, arg_name, None)
         if value:
             os.environ[env_name] = str(value)
-            logger.debug("Model option %s set from CLI: %s", env_name, value)
+            logger.debug("Model option %s set: %s", env_name, value)
 
 
 def main() -> None:
@@ -1583,7 +1582,7 @@ def main() -> None:
         help=(
             "Local directory holding the transcription model files "
             "(encoder/decoder/joiner/tokens); overrides the repo "
-            "(env: SHERPA_ASR_MODEL_DIR, legacy NEMO_ASR_MODEL_DIR)."
+            "(env: SHERPA_ASR_MODEL_DIR)."
         ),
     )
     model_group.add_argument(
@@ -1680,10 +1679,6 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Speech model configuration: CLI options override the environment
-    # (the transcriber reads the same variables lazily).
-    _apply_model_options(args)
-
     # Windows stdio: reconfigure stdout/stderr to UTF-8 so the MCP stdio
     # transport does not crash with OSError: [Errno 22] Invalid argument
     # on flush when writing non-ASCII or certain byte sequences to the
@@ -1764,14 +1759,9 @@ def main() -> None:
         if getattr(args, key.replace('-', '_'), None) is None:
             setattr(args, key.replace('-', '_'), val)
 
-    # Apply profile inference model settings to environment for TeapotLLM
-    # (TeapotLLM reads from env vars at initialization time)
-    if "inference_model_repo" in preset and args.inference_model_repo is None:
-        os.environ["INFERENCE_MODEL_REPO"] = preset["inference_model_repo"]
-    if "inference_device" in preset and args.inference_device is None:
-        os.environ["INFERENCE_DEVICE"] = preset["inference_device"]
-    if "inference_compute_type" in preset and args.inference_compute_type is None:
-        os.environ["INFERENCE_COMPUTE_TYPE"] = preset["inference_compute_type"]
+    # Export the resolved speech/inference model options (CLI > profile >
+    # environment) so the transcriber/TeapotLLM pick them up via env.
+    _apply_model_options(args)
 
     # Determine embeddings configuration
     if args.embeddings_url:

@@ -598,10 +598,10 @@ Or with explicit URL:
 
 | `TAVILY_CONTENT_LENGTH` | Content length for SearX adapter (Tavily-compatible) (default: 2500). |
 
-| `INFERENCE_MODEL_REPO` | Hugging Face repo for inference LLM model (default: `jncraton/teapotllm-ct2-int8`). `TEAPOT_MODEL_REPO` still supported for backward compatibility. |
-| `INFERENCE_MODEL_DIR` | Local directory for cached inference model. `TEAPOT_MODEL_DIR` still supported for backward compatibility. |
-| `INFERENCE_DEVICE` | Device for inference model (default: `cpu`). `TEAPOT_DEVICE` still supported for backward compatibility. |
-| `INFERENCE_COMPUTE_TYPE` | Compute type for inference model (default: `int8`). `TEAPOT_COMPUTE_TYPE` still supported for backward compatibility. |
+| `INFERENCE_MODEL_REPO` | Hugging Face repo for inference LLM model (default: `jncraton/teapotllm-ct2-int8`; profiles select the repo per preset). |
+| `INFERENCE_MODEL_DIR` | Local directory for cached inference model. |
+| `INFERENCE_DEVICE` | Device for inference model (default: `cpu`). |
+| `INFERENCE_COMPUTE_TYPE` | Compute type for inference model (default: `int8`). |
 
 
 
@@ -1108,9 +1108,7 @@ uvx --from "easy-searxng-mcp-server[llm]" easy-searxng-mcp-server
 
 The model is downloaded from Hugging Face on first use and cached locally.
 
-Set `INFERENCE_MODEL_REPO` to override the default model (`TEAPOT_MODEL_REPO`
-
-is still accepted for backward compatibility). All LLM-assisted
+Set `INFERENCE_MODEL_REPO` to override the default model. All LLM-assisted
 
 capabilities gracefully degrade (return partial results or raise
 
@@ -1185,15 +1183,15 @@ The following Xberg format extras are available:
 
 | `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
 
-| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using sherpa-onnx with NVIDIA Parakeet TDT ASR |
+| `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using sherpa-onnx with a profile-selectable ASR |
 
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
 
-| `[llm]` | `pip install 'easy-searxng-mcp-server[llm]'` | TeapotLLM LLM assistance for SearXNG capabilities (crawl, map, research, highlights, legal) via ctranslate2 + huggingface-hub + sentencepiece |
+| `[llm]` | `pip install 'easy-searxng-mcp-server[llm]'` | TeapotLLM LLM assistance for SearXNG capabilities (crawl, map, research, highlights, legal) via ctranslate2 + huggingface-hub + tokenizers |
 
 | `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, yt-dlp, and dailymotionx |
 
-| `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + sherpa-onnx Parakeet ASR + video platforms |
+| `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + profile-selectable sherpa-onnx ASR + video platforms |
 
 
 
@@ -1217,7 +1215,7 @@ uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server
 
 
 
-Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running the int8 ONNX export of [NVIDIA Parakeet TDT 0.6b](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8) for high-performance automatic speech recognition (ASR) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model (~670MB, versus ~2.4GB for the previous NeMo backend) is resolved in order: (1) a locally bundled/cached directory via `SHERPA_ASR_MODEL_DIR` (legacy `NEMO_ASR_MODEL_DIR` is still honored), (2) the bundled `models/models--csukuangfj--sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. The model auto-detects English, German, Spanish, and French, and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
+Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running an int8 ONNX export for automatic speech recognition (ASR), selected by the active profile (lite: X-ASR zipformer int8, ~176MB; pro: Parakeet TDT 0.6b ultra int8, ~672MB; ultra: Cohere Transcribe 2.0 Nano, ~1.8GB; override with `--asr-model-repo`/`SHERPA_ASR_MODEL_REPO`) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model is resolved in order: (1) a locally cached directory via `SHERPA_ASR_MODEL_DIR`, (2) the profile-appropriate bundled `models/models--...` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. Supported languages depend on the selected model (X-ASR is zh-en), and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
 
 
 
@@ -1347,9 +1345,9 @@ repos are downloaded on first use into their own
 
 | --- | --- | --- | --- |
 
-| Transcription model repo | `--asr-model-repo` | `SHERPA_ASR_MODEL_REPO` | `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8` |
+| Transcription model repo | `--asr-model-repo` | `SHERPA_ASR_MODEL_REPO` | `csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03` |
 
-| Transcription model dir | `--asr-model-dir` | `SHERPA_ASR_MODEL_DIR` (legacy `NEMO_ASR_MODEL_DIR`) | bundled cache dir |
+| Transcription model dir | `--asr-model-dir` | `SHERPA_ASR_MODEL_DIR` | bundled cache dir |
 | Transcription model kind | `--asr-model-type` | `SHERPA_ASR_MODEL_TYPE` | auto-detect from repo |
 
 | Segmentation model file | `--diar-segmentation-model` | `SHERPA_ASR_DIAR_SEGMENTATION_MODEL` | downloaded from the repo |

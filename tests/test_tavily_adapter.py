@@ -847,7 +847,6 @@ class ModelConfigTests(unittest.TestCase):
     MODEL_ENV_KEYS = (
         "SHERPA_ASR_MODEL_REPO",
         "SHERPA_ASR_MODEL_DIR",
-        "NEMO_ASR_MODEL_DIR",
         "SHERPA_ASR_DIAR_SEGMENTATION_MODEL",
         "SHERPA_ASR_DIAR_SEGMENTATION_DIR",
         "SHERPA_ASR_DIAR_SEGMENTATION_REPO",
@@ -1386,13 +1385,13 @@ class DailymotionTranscriptTests(unittest.TestCase):
 class AsrModelKindTests(unittest.TestCase):
     """Model-kind (backend) resolution and Cohere file discovery."""
 
-    def test_default_kind_is_nemo_transducer(self):
+    def test_default_kind_is_transducer(self):
         import os
 
         with patch.dict(os.environ):
             os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
             os.environ.pop("SHERPA_ASR_MODEL_REPO", None)
-            self.assertEqual(adapter._asr_model_type(), "nemo_transducer")
+            self.assertEqual(adapter._asr_model_type(), "transducer")
 
     def test_xasr_repo_detects_transducer(self):
         import os

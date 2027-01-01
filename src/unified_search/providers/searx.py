@@ -103,10 +103,9 @@ async def _llm_generate(prompt: str, max_tokens: int = 512, temperature: float =
     llm = get_teapot_llm()
     if llm is None:
         raise SearchError(
-            "TeapotLLM backend is not available. Install ctranslate2 and "
-            "huggingface-hub (pip install easy-searxng-mcp-server[llm]) and "
-            "set INFERENCE_MODEL_REPO to jncraton/teapotllm-ct2-int8 "
-            "(TEAPOT_MODEL_REPO is still accepted for backward compatibility).",
+            "TeapotLLM backend is not available. Install ctranslate2, "
+            "huggingface-hub and tokenizers (pip install easy-searxng-mcp-server[llm]) "
+            "or configure a profile that provides an inference model.",
             provider="searxng",
         )
     loop = asyncio.get_running_loop()
@@ -171,12 +170,12 @@ class SearxProvider(BaseProvider):
 
     def __init__(self, api_key: Optional[str] = None, **kwargs: Any):
         # SearXNG does not require an API key.
-        self.instance_url = kwargs.get("instance_url") or "https://searx.party"
+        instance_url = kwargs.get("instance_url") or "https://searx.party"
         # Pool of SearXNG instances (comma-separated string or pre-split
         # list), trimmed to top_n. Used for failover on 429 / bot-limiter /
         # service-denial and for round-robin load balancing across
         # simultaneous requests.
-        raw_urls = kwargs.get("instance_urls") or self.instance_url
+        raw_urls = kwargs.get("instance_urls") or instance_url
         if isinstance(raw_urls, (list, tuple)):
             urls = [str(u).strip() for u in raw_urls if str(u).strip()]
         else:
@@ -189,12 +188,10 @@ class SearxProvider(BaseProvider):
         if not urls:
             urls = ["https://searx.party"]
         self._pool_urls: List[str] = urls[:top_n]
-        self.instance_url = self._pool_urls[0]  # primary / legacy field
         self._adapters: Dict[str, SearXAdapter] = {}
         self._failed_until: Dict[str, float] = {}
         self._rr_index = 0
         self._lock = asyncio.Lock()
-        self._adapter: Optional[SearXAdapter] = None  # legacy, unused
 
     async def _pick_adapter(self) -> tuple[str, SearXAdapter]:
         """Round-robin pick a healthy pool member and its adapter.
@@ -263,7 +260,6 @@ class SearxProvider(BaseProvider):
                         pass
             self._adapters.clear()
             self._failed_until.clear()
-            self._adapter = None
 
     # ------------------------------------------------------------------
     # Search (SearXNG categories=general)

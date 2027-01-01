@@ -131,9 +131,8 @@ def _inline_pow(
 def _parse_challenge(body: str) -> Optional[Tuple[str, str, int, str]]:
     """Parse the challenge payload embedded in the page.
 
-    Accepts both the legacy string challenge
-    (``{"challenge": "<hex>", "rules": {...}}``) and the modern object
-    challenge (``{"challenge": {"id": ..., "randomData": ...}, "rules": {...}}``).
+    Accepts the object challenge format
+    (``{"challenge": {"id": ..., "randomData": ...}, "rules": {...}}``).
 
     Returns (challenge_id, algorithm, difficulty, challenge_data) or None.
     """
@@ -147,68 +146,41 @@ def _parse_challenge(body: str) -> Optional[Tuple[str, str, int, str]]:
             script_start = idx
             break
 
-    if script_start != -1:
-        end = body.find("</script>", script_start)
-        end = end if end != -1 else len(body)
-        raw = body[script_start:end]
-        brace = raw.find("{")
-        if brace != -1:
-            try:
-                payload = json.loads(raw[brace:])
-            except json.JSONDecodeError:
-                payload = None
-            if isinstance(payload, dict):
-                challenge = payload.get("challenge")
-                rules = payload.get("rules") or {}
-                if isinstance(rules, dict):
-                    algorithm = str(rules.get("algorithm") or "fast")
-                    difficulty = int(rules.get("difficulty") or 0)
-                    if isinstance(challenge, dict):
-                        challenge_data = str(challenge.get("randomData") or "")
-                        challenge_id = str(challenge.get("id") or "")
-                        if challenge_data:
-                            logger.debug(
-                                "Parsed object challenge: id=%s algo=%s diff=%d",
-                                challenge_id,
-                                algorithm,
-                                difficulty,
-                            )
-                            return challenge_id, algorithm, difficulty, challenge_data
-                    elif isinstance(challenge, str) and challenge:
-                        logger.debug(
-                            "Parsed string challenge: algo=%s diff=%d",
-                            algorithm,
-                            difficulty,
-                        )
-                        return "", algorithm, difficulty, challenge
+    if script_start == -1:
+        return None
 
-    # Regex fallback (legacy string format / loosely-formed pages)
-    m_chal = re.search(r'"challenge"\s*:\s*"([^"]+)"', body)
-    m_diff = re.search(r'"difficulty"\s*:\s*(\d+)', body)
-    m_alg = re.search(r'"algorithm"\s*:\s*"([^"]+)"', body)
-    if m_chal and m_diff:
-        logger.debug(
-            "Regex-parsed challenge: algo=%s diff=%d",
-            m_alg.group(1) if m_alg else "fast",
-            int(m_diff.group(1)),
-        )
-        return (
-            "",
-            m_alg.group(1) if m_alg else "fast",
-            int(m_diff.group(1)),
-            m_chal.group(1),
-        )
-    m_data = re.search(r'"randomData"\s*:\s*"([^"]+)"', body)
-    if m_data:
-        m_id = re.search(r'"id"\s*:\s*"([^"]+)"', body)
-        return (
-            m_id.group(1) if m_id else "",
-            m_alg.group(1) if m_alg else "fast",
-            int(m_diff.group(1)) if m_diff else 0,
-            m_data.group(1),
-        )
-    return None
-
+    end = body.find("</script>", script_start)
+    end = end if end != -1 else len(body)
+    raw = body[script_start:end]
+    brace = raw.find("{")
+    if brace == -1:
+        return None
+    try:
+        payload = json.loads(raw[brace:])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    challenge = payload.get("challenge")
+    rules = payload.get("rules") or {}
+    if not isinstance(rules, dict) or not isinstance(challenge, dict):
+        return None
+    challenge_data = str(challenge.get("randomData") or "")
+    if not challenge_data:
+        return None
+    challenge_id = str(challenge.get("id") or "")
+    algorithm = str(rules.get("algorithm") or "fast")
+    try:
+        difficulty = int(rules.get("difficulty") or 0)
+    except (TypeError, ValueError):
+        return None
+    logger.debug(
+        "Parsed object challenge: id=%s algo=%s diff=%d",
+        challenge_id,
+        algorithm,
+        difficulty,
+    )
+    return challenge_id, algorithm, difficulty, challenge_data
 
 def _windows_native_pow(chal: str, difficulty: int) -> Optional[Tuple[int, str]]:
     """pwsolve (native Rust) -- Windows primary PoW backend."""

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "easy-searxng-mcp-server"
 dynamic = ["version"]
-description = "Open-source MCP server for SearXNG metasearch with VectorRAG reranking, audio transcription (sherpa-onnx Parakeet ASR), and multi-format document intelligence (Xberg)"
+description = "Open-source MCP server for SearXNG metasearch with VectorRAG reranking, audio transcription (profile-selectable sherpa-onnx ASR), and multi-format document intelligence (Xberg)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
@@ -69,7 +69,6 @@ embeddings = [
 llm = [
     "ctranslate2>=4.5,<5",
     "huggingface-hub>=0.26",
-    "sentencepiece>=0.2,<1",
     "tokenizers>=0.20,<2",
 ]
 xberg = [

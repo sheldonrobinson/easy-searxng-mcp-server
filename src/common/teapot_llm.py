@@ -3,16 +3,15 @@
 Loads the inference model (default: ``jncraton/teapotllm-ct2-int8``) from Hugging Face and
 runs inference with CTranslate2 for fast, CPU-friendly LLM assistance.
 
-Tokenizer: SentencePiece ``tokenizer.model`` when present, otherwise the
-HF ``tokenizer.json`` shipped by the published exports (requires the
-``tokenizers`` package).
+Tokenizer: HF ``tokenizer.json`` shipped by the published exports
+(requires the ``tokenizers`` package).
 
 Backend: decoder-only exports (e.g. MiniCPM5-1B) run through
 ``ctranslate2.Generator``; T5-based exports (TeapotLLM / TinyTeapot are
 fine-tuned Flan-T5 models) run through ``ctranslate2.Translator``. The
 backend is auto-detected at load time.
 
-This is an optional capability: if ``ctranslate2``, ``huggingface-hub`` or ``sentencepiece``
+This is an optional capability: if ``ctranslate2``, ``huggingface-hub`` or ``tokenizers``
 are not installed, all methods gracefully degrade and the provider
 raises ``SearchError`` explaining how to enable LLM features.
 """
@@ -34,53 +33,35 @@ except ImportError:  # pragma: no cover - optional dependency
     snapshot_download = None
     _CT2_AVAILABLE = False
 
-try:  # pragma: no cover - optional dependency
-    from sentencepiece import SentencePieceProcessor
-
-    _SENTENCEPIECE_AVAILABLE = True
-except ImportError:  # pragma: no cover - optional dependency
-    SentencePieceProcessor = None
-    _SENTENCEPIECE_AVAILABLE = False
-
 _TEAPOT_AVAILABLE = _CT2_AVAILABLE
 
 
-def _env(primary, legacy, default=""):
-    """Resolve ``primary`` env var, falling back to ``legacy``, then ``default``.
+def _env(primary: str, default: str = "") -> str:
+    """Resolve ``primary`` env var, falling back to ``default``.
 
     Empty strings are treated as unset.
     """
-    value = (os.getenv(primary) or "").strip()
-    if value:
-        return value
-    value = (os.getenv(legacy) or "").strip()
-    if value:
-        return value
-    return default
+    return (os.getenv(primary) or "").strip() or default
 
 
 # Default model: jncraton/teapotllm-ct2-int8 (int8 quantized CTranslate2 model)
-# INFERENCE_MODEL_* are the canonical names; TEAPOT_MODEL_* are deprecated
-# but still supported for backward compatibility.
 INFERENCE_MODEL_REPO = _env(
-    "INFERENCE_MODEL_REPO", "TEAPOT_MODEL_REPO", "jncraton/teapotllm-ct2-int8"
+    "INFERENCE_MODEL_REPO", "jncraton/teapotllm-ct2-int8"
 )
 INFERENCE_MODEL_DIR = _env(
     "INFERENCE_MODEL_DIR",
-    "TEAPOT_MODEL_DIR",
     str(Path.home() / ".cache" / "easy-searxng-mcp-server" / "inference-model"),
 )
-INFERENCE_DEVICE = _env("INFERENCE_DEVICE", "TEAPOT_DEVICE", "cpu")
-INFERENCE_COMPUTE_TYPE = _env("INFERENCE_COMPUTE_TYPE", "TEAPOT_COMPUTE_TYPE", "int8")
+INFERENCE_DEVICE = _env("INFERENCE_DEVICE", "cpu")
+INFERENCE_COMPUTE_TYPE = _env("INFERENCE_COMPUTE_TYPE", "int8")
 
 
 class _HfTokenizerAdapter:
-    """SentencePieceProcessor-compatible shim over a HF ``tokenizer.json``.
+    """Minimal ``tokenizer.json`` shim with the surface :class:`TeapotLLM` uses.
 
     The published TeapotLLM / MiniCPM CTranslate2 exports ship a HF
-    ``tokenizer.json`` instead of a SentencePiece ``tokenizer.model``.
-    ``encode``/``decode_pieces`` mirror the SentencePiece surface used by
-    :class:`TeapotLLM` so both backends are interchangeable.
+    ``tokenizer.json``. ``encode`` returns string pieces;
+    ``decode_pieces`` maps pieces back to text.
 
     Supports both the tokenizers 0.x API (``Tokenizer`` is directly
     callable) and 1.x (``Tokenizer.from_file`` builds a builder that must
@@ -194,27 +175,16 @@ class TeapotLLM:
                 local_dir=str(model_path),
             )
         self._model, self._kind = self._load_ct2_model(model_path)
-        # Tokenizers: SentencePiece ``tokenizer.model`` (legacy exports) or
-        # HF ``tokenizer.json`` (the published TeapotLLM / MiniCPM exports).
-        # The model is unusable without a tokenizer, so fail loudly rather
-        # than emit garbage tokens.
-        spm_path = model_path / "tokenizer.model"
+        # Tokenizers: HF ``tokenizer.json`` (the published TeapotLLM /
+        # MiniCPM exports). The model is unusable without a tokenizer,
+        # so fail loudly rather than emit garbage tokens.
         hf_path = model_path / "tokenizer.json"
-        if spm_path.exists():
-            if not _SENTENCEPIECE_AVAILABLE:
-                raise ImportError(
-                    "tokenizer.model found but sentencepiece is not "
-                    "installed. Install the llm extra: "
-                    "pip install easy-searxng-mcp-server[llm]"
-                )
-            self._tokenizer = SentencePieceProcessor(str(spm_path))
-        elif hf_path.exists():
+        if hf_path.exists():
             self._tokenizer = _HfTokenizerAdapter(hf_path)
         else:
             raise FileNotFoundError(
-                f"TeapotLLM tokenizer not found: neither {spm_path} nor "
-                f"{hf_path} exists. The model repository must contain "
-                "tokenizer.model or tokenizer.json."
+                f"TeapotLLM tokenizer not found: {hf_path} does not exist. "
+                "The model repository must contain tokenizer.json."
             )
         self._initialized = True
 

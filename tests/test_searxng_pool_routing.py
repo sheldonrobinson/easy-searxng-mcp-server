@@ -36,7 +36,7 @@ class SearxPoolTests(unittest.IsolatedAsyncioTestCase):
             self.provider._pool_urls,
             ["https://i1.example", "https://i2.example", "https://i3.example"],
         )
-        self.assertEqual(self.provider.instance_url, "https://i1.example")
+        self.assertEqual(self.provider._pool_urls[0], "https://i1.example")
 
     def test_comma_separated_pool_string(self):
         provider = SearxProvider(
