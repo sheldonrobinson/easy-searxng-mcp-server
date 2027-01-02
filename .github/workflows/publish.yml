@@ -176,3 +176,25 @@ jobs:
           git fetch origin main
           git rebase origin/main
           git push origin HEAD:main
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${PACKAGE_VERSION}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; uploading artifacts instead"
+            gh release upload "${tag}" dist/* --clobber
+            exit 0
+          fi
+          # Releases API creates the tag server-side: no git push, so this
+          # cannot retrigger the workflow (defence in depth on top of the
+          # [skip ci] marker on the commit-back step).
+          gh release create "${tag}" \
+            --target "$(git rev-parse HEAD)" \
+            --title "${tag}" \
+            --generate-notes \
+            dist/*
