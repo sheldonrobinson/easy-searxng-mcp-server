@@ -179,36 +179,21 @@ search:
 
 
 The MCP `safe_search` argument is forwarded to SearXNG as `safesearch`.
-
 Browser access alone does not guarantee unattended access: Anubis or similar
-
 anti-bot systems can return an HTML challenge with HTTP 200, and a
-
 rate-limited instance can return HTTP 429 or silently redirect `/search` to
-
 the instance homepage (which the client detects and reports as rate
-
 limiting). Automatic Anubis challenge solving is disabled by
-
 default; pass `enable-bypass` to opt in. When enabled and the client detects an
-
 Anubis challenge, it attempts to solve it locally and retries the request with
-
 the resulting cookie.
 
 The solver is platform-native: `pwsolve` on Windows and `libanubis-solver` on
-
 Linux and macOS accelerate the proof-of-work step, with a small dependency-free
-
 inline nibble-PoW flow as a fallback. If the challenge cannot be solved or the
-
 retry still returns the challenge, the error message explains the instance blocks
-
 unattended access. Rate-limited (HTTP 429) requests are never retried. Choose
-
 an instance that permits automated access or use `--embedded`.
-
-
 
 ### Automatic instance selection (`--searxng-url auto`)
 
@@ -353,20 +338,13 @@ actual output size must match `EMBEDDINGS_DIM` (384 by default).
 
 
 | Env Var | Default | Description |
-
 | :--- | :--- | :--- |
-
 | `EMBEDDINGS_URL` | unset (local CTranslate2; the OpenAI-compatible endpoint when the inference provider is OpenAI) | OpenAI-compatible embeddings endpoint for reranking; a full `/embeddings` URL is used as-is (e.g. `https://api.jina.ai/v1/embeddings` with `JINA_API_KEY`), otherwise the client appends `/embeddings`; `openai` resolves to `{OPENAI_BASE_URL}/embeddings` (default `https://api.openai.com/v1/embeddings`); uses `JINA_API_KEY` as Bearer token for an explicitly configured full-URL endpoint (required; the OpenAI key is never sent to it); the `openai` alias and the built-in default use `JINA_API_KEY` when set, else `OPENAI_API_KEY` |
 | `JINA_API_KEY` | unset | Bearer token for an explicitly configured full-URL embeddings endpoint (required; e.g. the Jina endpoint); also used for the `openai` alias and the built-in default when set (a separate token for embeddings) |
-
 | `EMBEDDINGS_MODEL` | `keisuke-miyako/all-MiniLM-L12-v2-ct2-int8` locally; server-selected remotely | Remote model name (any model the endpoint serves, e.g. `jina-embeddings-v5.1-omni-nano`) or local pre-converted Hugging Face slug |
-
 | `EMBEDDINGS_DIM` | `384` | Remote requested dimension or local required output dimension |
-
 | `EMBEDDINGS_POOLING` | `auto` | Local pooling: `auto`, `mean`, or `cls` |
-
 | `OPENAI_API_KEY` | empty string | Bearer token for the OpenAI inference provider and for OpenAI-compatible embeddings (the `openai` alias and the built-in default) when `JINA_API_KEY` is unset; enables the OpenAI inference provider (default model `gpt-6-luna`) for LLM-assisted features when usable |
-
 | `RERANK_TOP_K` | `5` | Number of top results after reranking |
 
 
@@ -598,64 +576,40 @@ Or with explicit URL:
 
 
 | Variable | Description |
-
 | :--- | :--- |
-
 | `SEARXNG_URL` | URL of the remote SearXNG instance (default: `https://searx.party/`). Comma-separated list builds a fallback / load-balancing pool. |
 | `SEARXNG_TOP_N` | Maximum pool size for SearXNG instances (default: 3). CLI flag `--searxng-top-n` overrides. |
-
 | `TAVILY_API_KEY` | Tavily API key for unified search API |
-
 | `BRAVE_API_KEY` | Brave Search API key for unified search API |
-
 | `EXA_API_KEY` | Exa API key for unified search API |
-
 | `TAVILY_TIMEOUT` | SearX adapter (Tavily-compatible) HTTP timeout (default: 10). |
-
 | `TAVILY_USER_AGENT` | User agent for SearX adapter (Tavily-compatible). |
-
 | `TAVILY_MAX_RESULTS` | Max results for SearX adapter (Tavily-compatible) (default: 10). |
-
 | `TAVILY_CONTENT_LENGTH` | Content length for SearX adapter (Tavily-compatible) (default: 2500). |
-
 | `INFERENCE_MODEL` | unset | Consolidated inference model; interpreted per active backend (OpenAI model id, or local CTranslate2 Hugging Face repo slug). Legacy `OPENAI_INFERENCE_MODEL` is no longer read; set `INFERENCE_MODEL`. |
-
 | `INFERENCE_MODEL_DIR` | Local directory for cached inference model. |
 | `INFERENCE_DEVICE` | Device for inference model (default: `auto`; falls back to CPU when the CUDA 12 runtime is missing). |
 | `INFERENCE_COMPUTE_TYPE` | Compute type for inference model (default: `auto`). |
-
 | `INFERENCE_PROVIDER` | `auto` | Inference backend for LLM-assisted features: `auto` (OpenAI when `OPENAI_API_KEY` is set and usable, otherwise local), `openai` (force OpenAI), `local` (force local CTranslate2). |
-
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Base URL shared by the OpenAI inference provider and the `EMBEDDINGS_URL=openai` alias (useful for OpenAI-compatible gateways). |
 | `OPENAI_USER_AGENT` | Chrome browser UA | `User-Agent` sent to the OpenAI-compatible endpoint (inference and embeddings); override if your gateway or WAF requires a different signature. |
-
 | `ASR_PROVIDER` | unset | Speech-to-text backend: `lite`/`pro`/`ultra` force the sherpa-onnx ASR preset of that profile, `local` is an alias for the `pro` preset, `openai`/`elevenlabs`/`rewind`/`openrouter` select a cloud STT provider (uploads the file instead of running a local model). Unset keeps the classic profile/environment resolution. CLI: `--asr-provider`. |
-
 | `ASR_MODEL` | provider default / preset repo | Interpreted per active backend: for cloud providers (`ASR_PROVIDER=openai|elevenlabs|rewind|openrouter`), the model id (`gpt-transcribe` / `scribe_v2` / `fish-audio/transcribe-2-pro:free`; rewind takes no model); for local backends (`ASR_PROVIDER=local|lite|pro|ultra`), a Hugging Face repo slug (default: `csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03`). Legacy `SHERPA_ASR_MODEL_REPO` is no longer read. CLI: `--asr-model`. |
-
 | `STT_TRANSCRIBE_URL` | provider default | Endpoint override for cloud STT; used as-is. `openai` with a custom URL requires `STT_API_KEY` (the OpenAI key is never sent to a custom endpoint); `openai` aliases the default transcription endpoint. When `STT_API_KEY` is set, it is used for the default/openai-alias endpoint (a separate token for transcription). CLI: `--stt-transcribe-url`. |
-
 | `STT_API_KEY` | unset | Cross-cutting override for the cloud STT credential. `openai`: required with a custom `STT_TRANSCRIBE_URL`; used for the default/openai-alias endpoint when set (a separate token for transcription), else `OPENAI_API_KEY`. `elevenlabs`/`rewind`/`openrouter`: used when set, else the provider's own key. Never sent to the OpenAI chat endpoint. Local backends need no key. |
-
 | `ELEVENLABS_API_KEY` | unset | Bearer token (`xi-api-key` header) for `ASR_PROVIDER=elevenlabs`. Never used for any other provider. |
-
 | `REWIND_API_KEY` | unset | Bearer token for `ASR_PROVIDER=rewind`. Never used for any other provider. |
-
 | `OPENROUTER_API_KEY` | unset | Bearer token for `ASR_PROVIDER=openrouter`. Never used for any other provider. |
 
 
 
 > When a profile is selected (default: `lite`), the profile's inference model
-
 > overrides these variables unless the matching CLI option is given explicitly
-
 > (precedence: CLI > profile > environment > built-in default).
 
 
 
 ### Unified Search API (Tavily / Brave / Exa)
-
-
 
 The server exposes a generic, provider-agnostic search API that consolidates
 
@@ -671,16 +625,10 @@ selection based on configured API keys.
 
 #### Provider environment variables
 
-
-
 | Variable | Provider | Description |
-
 | :--- | :--- | :--- |
-
 | `TAVILY_API_KEY` | Tavily | API key for Tavily search/extract/crawl/map/research |
-
 | `BRAVE_API_KEY` | Brave Search | API key for Brave search/answers/llm-context/videos/images/places/news |
-
 | `EXA_API_KEY` | Exa | API key for Exa search/contents/answer/deep-search/highlights/news/legal |
 
 
@@ -697,47 +645,25 @@ a specific backend.
 
 #### Unified MCP tools
 
-
-
 | Tool | Consolidates | Providers | Required params |
-
 | :--- | :--- | :--- | :--- |
-
 | `unified_search` | Tavily.search / Brave.search / Exa.search | tavily, brave, exa | `query` |
-
 | `unified_extract` | Tavily.extract / Exa.contents | tavily, exa | `urls` |
-
 | `unified_answer` | Brave.answers / Exa.answer / Tavily.include_answer | brave, exa, tavily | `query` |
-
 | `unified_crawl` | Tavily.crawl | tavily | `url` |
-
 | `unified_map` | Tavily.map | tavily | `url` |
-
 | `unified_videos` | Brave.videos | brave | `query` |
-
 | `unified_images` | Brave.images | brave | `query` |
-
 | `unified_places` | Brave.places | brave | `query` |
-
 | `unified_research` | Tavily.research / Exa.deep-search | tavily, exa | `query` |
-
 | `unified_research_status` | Tavily research task status | tavily | `task_id` |
-
 | `unified_highlights` | Brave.llm-context / Exa.highlights | brave, exa | `query` or `urls` |
-
 | `unified_news` | Brave.news / Exa.news | brave, exa | `query` |
-
 | `unified_legal` | Exa legal & public records | exa | `query` |
-
-
 
 #### Examples
 
-
-
 **Unified web search (auto-selects provider):**
-
-
 
 ```json
 
@@ -763,11 +689,7 @@ a specific backend.
 
 ```
 
-
-
 **Force a specific provider (Tavily):**
-
-
 
 ```json
 
@@ -793,11 +715,7 @@ a specific backend.
 
 ```
 
-
-
 **Deep research (Tavily.research = Exa.deep-search):**
-
-
 
 ```json
 
@@ -849,11 +767,7 @@ Returns a `task_id`; poll with `unified_research_status`:
 
 ```
 
-
-
 **Highlights / LLM context (Brave.llm-context = Exa.highlights):**
-
-
 
 ```json
 
@@ -877,11 +791,7 @@ Returns a `task_id`; poll with `unified_research_status`:
 
 ```
 
-
-
 Or provide URLs for context extraction:
-
-
 
 ```json
 
@@ -905,11 +815,7 @@ Or provide URLs for context extraction:
 
 ```
 
-
-
 **News search (Brave.news = Exa.news):**
-
-
 
 ```json
 
@@ -1023,39 +929,21 @@ Or provide URLs for context extraction:
 
 #### Provider capability matrix
 
-
-
 | Capability | Tavily | Brave | Exa | SearXNG (LLM-assisted) |
-
 | :---: | :---: | :---: | :---: | :---: |
-
 | search | YES | YES | YES | YES |
-
 | extract / contents | YES | NO | YES | YES |
-
 | answer | YES (include_answer) | YES | YES | YES |
-
 | crawl | YES | NO | NO | YES (LLM) |
-
 | map | YES | NO | NO | YES (LLM) |
-
 | videos | NO | YES | NO | YES |
-
 | images | NO | YES | NO | YES |
-
 | places | NO | YES | NO | YES |
-
 | research / deep-search | YES | NO | YES | YES (LLM) |
-
 | research status | YES | NO | NO | YES (LLM) |
-
 | highlights / llm-context | NO | YES | YES | YES (LLM) |
-
 | news | NO | YES | YES | YES |
-
 | legal & public records | NO | NO | YES | YES (LLM) |
-
-
 
 #### Implementation notes
 
@@ -1103,19 +991,13 @@ CTranslate2-quantized inference model is used, selected per profile
 
 
 | Profile | Inference model (from profile-model-matrix) |
-
 | :--- | :--- |
-
 | lite | [jncraton/SmolLM2-135M-Instruct-ct2-int8](https://huggingface.co/jncraton/SmolLM2-135M-Instruct-ct2-int8) |
-
 | pro | [jncraton/Qwen3.5-0.8B-ct2-int8](https://huggingface.co/jncraton/Qwen3.5-0.8B-ct2-int8) |
-
 | ultra | [jncraton/Qwen3.5-4B-ct2-int8](https://huggingface.co/jncraton/Qwen3.5-4B-ct2-int8) |
-
 | cloud | `gpt-6-luna` (OpenAI inference provider) |
 
 **Inference backend selection**
-
 
 The backend is resolved at first use, once per process (see
 
@@ -1170,19 +1052,12 @@ for the local fallback.
 
 
 | Capability | How the inference LLM helps |
-
 | :--- | :--- |
-
 | crawl | Fetches pages, then LLM summarizes each page's content |
-
 | map | Discovers site URLs, then LLM organizes them into a hierarchical sitemap |
-
 | research | Runs multiple search angles, then LLM synthesizes findings into a report |
-
 | research_status | Polls in-memory task store for async research progress |
-
 | highlights | Searches/fetches content, then LLM extracts key insights with citations |
-
 | legal | Searches legal domains, then LLM summarizes findings with case/statute citations |
 
 
@@ -1290,22 +1165,13 @@ The following Xberg format extras are available:
 
 
 | Extra | Installation | Description |
-
 | :--- | :--- | :--- |
-
 | `[xberg]` | `pip install 'easy-searxng-mcp-server[xberg]'` | Document-intelligence conversion (PDF, Office, images, 134+ formats) |
-
 | `[audio-transcription]` | `pip install 'easy-searxng-mcp-server[audio-transcription]'` | Audio/video transcription (wav, mp3, m4a, ogg, webm, mp4, avi, mov, mkv) using sherpa-onnx with a profile-selectable ASR. Cloud STT providers (`ASR_PROVIDER=openai|elevenlabs|rewind|openrouter`) need no extra and no local models |
-
 | `[document-intelligence]` | `pip install 'easy-searxng-mcp-server[document-intelligence]'` | Xberg document extraction with OCR, layout, tables, and code intelligence |
-
 | `[llm]` | `pip install 'easy-searxng-mcp-server[llm]'` | Local-LLM assistance for SearXNG capabilities (crawl, map, research, highlights, legal) via ctranslate2 + huggingface-hub + tokenizers. With a usable OPENAI_API_KEY the OpenAI inference provider is used instead and needs no extra. |
-
 | `[video-platforms]` | `pip install 'easy-searxng-mcp-server[video-platforms]'` | YouTube/Dailymotion video transcript retrieval via youtube-transcript-api, yt-dlp, and dailymotionx |
-
 | `[all-formats]` | `pip install 'easy-searxng-mcp-server[all-formats]'` | All format support: Xberg + profile-selectable sherpa-onnx ASR + video platforms |
-
-
 
 To install all optional dependencies:
 
@@ -1454,34 +1320,20 @@ repos are downloaded on first use into their own
 
 
 | Purpose | CLI option | Environment variable | Default |
-
 | --- | --- | --- | --- |
-
 | Transcription model dir | `--asr-model-dir` | `SHERPA_ASR_MODEL_DIR` | bundled cache dir |
 | Transcription model kind | `--asr-model-type` | `SHERPA_ASR_MODEL_TYPE` | auto-detect from repo |
-
 | STT backend | `--asr-provider` | `ASR_PROVIDER` | unset (classic sherpa-onnx resolution) |
-
 | STT model / local repo override | `--asr-model` | `ASR_MODEL` | cloud: provider default; local: preset repo |
-
 | STT endpoint override | `--stt-transcribe-url` | `STT_TRANSCRIBE_URL` | provider default |
-
 > The previous `--diar-*` flag names are accepted as deprecated aliases; they set the same options with the same `SHERPA_ASR_DIARIZE_*` environment variables.
-
 | Segmentation model file | `--diarize-segmentation-model` | `SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL` | downloaded from the repo |
-
 | Segmentation model dir | `--diarize-segmentation-dir` | `SHERPA_ASR_DIARIZE_SEGMENTATION_DIR` | bundled cache dir |
-
 | Segmentation model repo | `--diarize-segmentation-repo` | `SHERPA_ASR_DIARIZE_SEGMENTATION_REPO` | `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` |
-
 | Segmentation repo file | `--diarize-segmentation-file` | `SHERPA_ASR_DIARIZE_SEGMENTATION_FILE` | `model.onnx` |
-
 | Embedding model file | `--diarize-embedding-model` | `SHERPA_ASR_DIARIZE_EMBEDDING_MODEL` | downloaded from the repo |
-
 | Embedding model dir | `--diarize-embedding-dir` | `SHERPA_ASR_DIARIZE_EMBEDDING_DIR` | bundled cache dir |
-
 | Embedding model repo | `--diarize-embedding-repo` | `SHERPA_ASR_DIARIZE_EMBEDDING_REPO` | `welcomyou/campplus-3dspeaker-200k-onnx` |
-
 | Embedding repo file | `--diarize-embedding-file` | `SHERPA_ASR_DIARIZE_EMBEDDING_FILE` | `campplus_cn_en_common_200k.onnx` |
 
 
@@ -1536,17 +1388,11 @@ Instead of the local sherpa-onnx backends, transcription can be served by a clou
 
 
 | Provider | Default endpoint | Auth | Default model |
-
 | --- | --- | --- | --- |
-
 | `openai` | `{OPENAI_BASE_URL}/audio/transcriptions` (`https://api.openai.com/v1/audio/transcriptions`); `STT_TRANSCRIBE_URL=openai` aliases the default | `STT_API_KEY` when set (any endpoint), else `OPENAI_API_KEY`; a custom endpoint requires `STT_API_KEY` | `gpt-transcribe` (`ASR_MODEL`) |
-
 | `elevenlabs` | `https://api.elevenlabs.io/v1/speech-to-text` | `ELEVENLABS_API_KEY` (`xi-api-key` header) | `scribe_v2` (`ASR_MODEL`) |
-
 | `rewind` | `https://api.rewind.ai/v1/stt/` | `REWIND_API_KEY` | none (not sent) |
-
 | `openrouter` | `https://openrouter.ai/api/v1/audio/transcriptions` | `OPENROUTER_API_KEY` | `fish-audio/transcribe-2-pro:free` (`ASR_MODEL`) |
-
 
 `ASR_MODEL` overrides the model id for cloud providers; blank keeps the provider default. `STT_TRANSCRIBE_URL` overrides the endpoint (used as-is).
 
