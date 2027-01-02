@@ -45,6 +45,7 @@ from searxng_mcp.adapters import SearchResult, SearchResultCollection
 from searxng_mcp.auto_select import select_instance, select_instances
 
 from common.config import setup_logger
+from common.handshake_guard import buffer_pre_initialize_requests
 from common.inference import inference_backend_is_openai
 from unified_search import (
     router as unified_router,
@@ -836,7 +837,12 @@ class KonnekMCPServer:
 
     def __init__(self, search_port: SearchPort):
         self._search_port = search_port
-        self._server = Server("easy-searxng-mcp-server")
+        # Pass an explicit version so legacy initialize responses carry a
+        # non-empty serverInfo.version (the SDK defaults it to "").
+        self._server = Server(
+            "easy-searxng-mcp-server",
+            version=_get_package_version(),
+        )
         self._register_handlers()
     @property
     def server(self) -> Server:
@@ -2134,6 +2140,11 @@ def main() -> None:
         async def _run_stdio():
             try:
                 async with stdio_server() as (read_stream, write_stream):
+                    # Legacy probes (server/discover without the 2026-07-28
+                    # envelope, sent before initialize) must not overtake the
+                    # initialize response on the wire; buffer envelope-free
+                    # pre-initialize requests until initialize passes.
+                    read_stream = buffer_pre_initialize_requests(read_stream)
                     await mcp_server.run(
                         read_stream,
                         write_stream,
