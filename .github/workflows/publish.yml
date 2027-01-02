@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  # write: the publish workflow commits server.json back to main after a
-  # successful release (see the "Commit synchronized server.json" step)
+  # write: the publish workflow commits the version update to main BEFORE
+  # building and releasing (see the "Commit version update" step)
   contents: write
   id-token: write
 
@@ -47,6 +47,76 @@ jobs:
       - name: Run MCP protocol regression tests
         run: python -m unittest discover -s tests -v
 
+      - name: Compute release version
+        id: compute
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(python - <<'PY'
+          import datetime
+          import json
+          import urllib.request
+
+          url = "https://pypi.org/pypi/easy-searxng-mcp-server/json"
+          try:
+              with urllib.request.urlopen(url, timeout=15) as response:
+                  latest = json.load(response).get("info", {}).get("version", "")
+          except Exception:
+              latest = ""
+
+          today = datetime.date.today()
+          prefix = f"{today.year}.{today.month}.{today.day}"
+          if latest == prefix:
+              build = 1
+          elif latest.startswith(prefix + "."):
+              try:
+                  build = int(latest.split(".")[-1]) + 1
+              except ValueError:
+                  build = 0
+          else:
+              build = 0
+
+          print(f"{prefix}.{build}")
+          PY
+          )"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "PACKAGE_VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          echo "Computed release version ${VERSION}"
+
+      - name: Synchronize MCP Registry version
+        env:
+          PACKAGE_VERSION: ${{ steps.compute.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq --arg version "${PACKAGE_VERSION}" \
+            '.version = $version | .packages |= map(.version = $version)' \
+            server.json > server.json.tmp
+          mv server.json.tmp server.json
+          cat server.json
+
+      - name: Commit version update
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.compute.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- server.json; then
+            echo "server.json already in sync with ${PACKAGE_VERSION}; nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server.json
+          git commit -m "chore(release): sync server.json to ${PACKAGE_VERSION} [skip ci]"
+          # Fast-forward main to include any commits that landed while the
+          # release was being built; publish runs are serialized by the
+          # workflow concurrency group, so conflicts are unlikely.
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
+
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
@@ -73,7 +143,10 @@ jobs:
       - name: Build package
         id: build
         shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.compute.outputs.version }}
         run: |
+          set -euo pipefail
           python -m build --sdist --wheel --outdir dist/ .
           VERSION="$(python - <<'PY'
           from email.parser import Parser
@@ -96,20 +169,33 @@ jobs:
           print(metadata["Version"])
           PY
           )"
+          if [ "${VERSION}" != "${EXPECTED_VERSION}" ]; then
+            echo "::error::Built wheel version ${VERSION} does not match computed release version ${EXPECTED_VERSION}"
+            exit 1
+          fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "Built package version ${VERSION}"
+          echo "Built package version ${VERSION} (matches computed release version)"
 
-      - name: Synchronize MCP Registry version
-        env:
-          PACKAGE_VERSION: ${{ steps.build.outputs.version }}
+      - name: Create GitHub Release
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_VERSION: ${{ steps.compute.outputs.version }}
         run: |
           set -euo pipefail
-          jq --arg version "${PACKAGE_VERSION}" \
-            '.version = $version | .packages |= map(.version = $version)' \
-            server.json > server.json.tmp
-          mv server.json.tmp server.json
-          cat server.json
+          tag="v${PACKAGE_VERSION}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; uploading artifacts instead"
+            gh release upload "${tag}" dist/* --clobber
+            exit 0
+          fi
+          # Releases API creates the tag server-side: no git push, so this
+          # cannot retrigger the workflow.
+          gh release create "${tag}" \
+            --target "$(git rev-parse HEAD)" \
+            --title "${tag}" \
+            --generate-notes \
+            dist/*
 
       - name: Publish to PyPI
         env:
@@ -120,7 +206,7 @@ jobs:
 
       - name: Wait for PyPI package availability
         env:
-          PACKAGE_VERSION: ${{ steps.build.outputs.version }}
+          PACKAGE_VERSION: ${{ steps.compute.outputs.version }}
         run: |
           python - <<'PY'
           import json
@@ -154,47 +240,3 @@ jobs:
 
       - name: Publish server.json to Official MCP Registry
         run: ./mcp-publisher publish
-
-      - name: Commit synchronized server.json
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        env:
-          PACKAGE_VERSION: ${{ steps.build.outputs.version }}
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- server.json; then
-            echo "server.json already in sync with ${PACKAGE_VERSION}; nothing to commit"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add server.json
-          git commit -m "chore(release): sync server.json to ${PACKAGE_VERSION} [skip ci]"
-          # Fast-forward main to include any commits that landed while the
-          # release was being built; publish runs are serialized by the
-          # workflow concurrency group, so conflicts are unlikely.
-          git fetch origin main
-          git rebase origin/main
-          git push origin HEAD:main
-
-      - name: Create GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PACKAGE_VERSION: ${{ steps.build.outputs.version }}
-        run: |
-          set -euo pipefail
-          tag="v${PACKAGE_VERSION}"
-          if gh release view "${tag}" >/dev/null 2>&1; then
-            echo "Release ${tag} already exists; uploading artifacts instead"
-            gh release upload "${tag}" dist/* --clobber
-            exit 0
-          fi
-          # Releases API creates the tag server-side: no git push, so this
-          # cannot retrigger the workflow (defence in depth on top of the
-          # [skip ci] marker on the commit-back step).
-          gh release create "${tag}" \
-            --target "$(git rev-parse HEAD)" \
-            --title "${tag}" \
-            --generate-notes \
-            dist/*
