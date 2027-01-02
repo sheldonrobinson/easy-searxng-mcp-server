@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  # write: the publish workflow commits server.json back to main after a
+  # successful release (see the "Commit synchronized server.json" step)
+  contents: write
   id-token: write
 
 env:
@@ -152,3 +154,25 @@ jobs:
 
       - name: Publish server.json to Official MCP Registry
         run: ./mcp-publisher publish
+
+      - name: Commit synchronized server.json
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- server.json; then
+            echo "server.json already in sync with ${PACKAGE_VERSION}; nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server.json
+          git commit -m "chore(release): sync server.json to ${PACKAGE_VERSION} [skip ci]"
+          # Fast-forward main to include any commits that landed while the
+          # release was being built; publish runs are serialized by the
+          # workflow concurrency group, so conflicts are unlikely.
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
