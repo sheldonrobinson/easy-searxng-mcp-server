@@ -487,7 +487,9 @@ class ByteTokenizerFallbackTests(unittest.TestCase):
                 encoding="utf-8",
             )
             llm = TeapotLLM(model_repo="org/byte-ct2", model_dir=str(root), device="cpu")
-            with patch.object(teapot_module, "ctranslate2") as fake_ct2:
+            with patch.object(teapot_module, "ctranslate2") as fake_ct2, patch.object(
+                teapot_module, "_CT2_AVAILABLE", True
+            ):
                 fake_ct2.Generator.return_value = _FakeGenerator()
                 llm._load_model()
             self.assertIsNotNone(llm._tokenizer)
@@ -504,7 +506,9 @@ class ByteTokenizerFallbackTests(unittest.TestCase):
             (root / "config.json").write_text("{}", encoding="utf-8")
             (root / "model.bin").write_bytes(b"not-a-real-model")
             llm = TeapotLLM(model_repo="org/no-tok-ct2", model_dir=str(root), device="cpu")
-            with patch.object(teapot_module, "ctranslate2") as fake_ct2:
+            with patch.object(teapot_module, "ctranslate2") as fake_ct2, patch.object(
+                teapot_module, "_CT2_AVAILABLE", True
+            ):
                 fake_ct2.Generator.return_value = _FakeGenerator()
                 with self.assertRaises(FileNotFoundError):
                     llm._load_model()
