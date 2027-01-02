@@ -28,67 +28,23 @@ Search, and Brave Search.
 
 ## Features
 
-
-
-- **MCP Compliance**: Implements the MCP protocol for search operations.
-
-- **SearXNG Integration**: Uses the `searxng` Python library to interact with
-
-  SearXNG instances.
-
-- **Dual Search Methods**:
-
-  - `search`: Basic search via SearXNG client.
-
-  - `web_search`: Full-featured web search with categories, engines, language,
-
-    time range, safe search, and result limits.
-
-- **LLM Search Adapter**: Provides a Tavily-compatible interface plus
-
-  unified search capabilities (search, extract, answer, videos, images,
-
-  places, news) using SearXNG as the backend fallback (`SearXAdapter`).
-
-- **Web Content Extraction**: Uses Trafilatura for HTML article extraction and
-
-  optional Xberg document-intelligence conversion for supported documents and HTML fallback.
-
-- **Smart VectorRAG Reranking**: Optional `--smart` semantic reranking with
-
-  local CTranslate2 Hugging Face models or OpenAI-compatible embeddings.
-
-- **OpenAI Inference Provider**: LLM-assisted features (crawl, map, research,
-
-  highlights, legal) use OpenAI Chat Completions (default model
-
-  `gpt-6-luna`) when `OPENAI_API_KEY` is set and usable, otherwise the local
-
-  CTranslate2 model; see `INFERENCE_PROVIDER`.
-
-- **Embedded SearXNG**: Optional embedded local SearXNG web app via
-
-  `--embedded` — starts SearXNG in-process (background thread) and connects
-
-  through `HttpSearchAdapter` on localhost. No separate server required.
-
-- **Dual Transport Support**:
-
-  - **stdio**: MCP over Standard Input/Output (default).
-
-  - **streamable-http**: MCP over Streamable HTTP (Starlette + uvicorn).
-
-- **PEP 8 compliant**: Code follows Python's style guide.
-
-- **RealPython Project Layout**: Source code is organised under the `src`
-
-  directory.
-
-
+  - **MCP Compliance**: Implements the MCP protocol for search operations.
+  - **SearXNG Integration**: Uses the `searxng` Python library to interact with SearXNG instances.
+  - **Dual Search Methods**:
+     - `search`: Basic search via SearXNG client.
+     - `web_search`: Full-featured web search with categories, engines, language,  time range, safe search, and result limits.
+  - **LLM Search Adapter**: Provides a Tavily-compatible interface plus unified search capabilities (search, extract, answer, videos, images, places, news) using SearXNG as the backend fallback (`SearXAdapter`).
+  - **Web Content Extraction**: Uses Trafilatura for HTML article extraction and optional Xberg document-intelligence conversion for supported documents and HTML fallback.
+  - **Smart VectorRAG Reranking**: Optional `--smart` semantic reranking with local CTranslate2 Hugging Face models or OpenAI-compatible embeddings.
+  - **OpenAI Inference Provider**: LLM-assisted features (crawl, map, research, highlights, legal) use OpenAI Chat Completions (default model `gpt-6-luna`) when `OPENAI_API_KEY` is set and usable, otherwise the local CTranslate2 model; see `INFERENCE_PROVIDER`.
+  - **Embedded SearXNG**: Optional embedded local SearXNG web app via `--embedded` — starts SearXNG in-process (background thread) and connects through `HttpSearchAdapter` on localhost. No separate server required.
+  - **Dual Transport Support**:
+     - **stdio**: MCP over Standard Input/Output (default).
+     - **streamable-http**: MCP over Streamable HTTP (Starlette + uvicorn).
+  - **PEP 8 compliant**: Code follows Python's style guide.
+  - **RealPython Project Layout**: Source code is organised under the `src` directory.
 
 ## Directory Structure
-
-
 
 ```
 
@@ -150,15 +106,9 @@ easy-searxng-mcp-server/
 
 ```
 
-
-
 ## Usage
 
-
-
 ### Via uvx (recommended)
-
-
 
 ```bash
 
@@ -166,11 +116,7 @@ uvx --from easy-searxng-mcp-server easy-searxng-mcp-server [OPTIONS]
 
 ```
 
-
-
 ### Direct execution from source
-
-
 
 ```bash
 
@@ -180,81 +126,41 @@ cd <path-to-source>
 
 ```
 
-
-
 ### Supported Options
 
 
-
 | Flag | Description |
-
-| :--- | :--- |
-
-| `--version` | Print the package version and exit. The version is also included in `-h`/`--help` output. |
-
+| :------------- | :--- |
+| `--version`    | Print the package version and exit. The version is also included in `-h`/`--help` output. |
 | `--transport` | MCP transport: `stdio` (default) or `streamable-http`. |
-
 | `--embedded` | Start the SearXNG web app in-process on localhost, then connect via HttpSearchAdapter. No separate server required. |
-
 | `--http` | Connect to a remote SearXNG instance via HTTP (requires `--searxng-url` or `SEARXNG_URL` env var; defaults to `https://searx.party/`). |
-
 | `--searxng-url` | URL of the remote SearXNG instance (e.g., `http://127.0.0.1:11888`; default: `https://searx.party/`), or `auto` to select an instance automatically (see below). Comma-separated list of URLs builds a fallback / load-balancing pool. |
 | `--searxng-top-n` | Maximum number of SearXNG instances in the fallback / load-balancing pool (default: 3, or `SEARXNG_TOP_N` env var). Queries are round-robined across the pool and failed instances are skipped on HTTP 429 / bot-limiter / service-denial errors. |
-
 | `PROFILE` | Preset profile (lite/pro/ultra/cloud) that sets embedding model, ASR model, diarization segmentation, embedding dimension, and inference model. Default: lite. Overridden by individual CLI options. |
 | `--host` | Host to bind for streamable-http transport (default: 127.0.0.1). |
-
 | `--port` | Port to bind for streamable-http transport (default: 8000). |
-
 | `--sxng-port` | Port for embedded SearXNG server (default: 11888). |
-
 | `--sxng-host` | Host for embedded SearXNG server (default: 127.0.0.1). |
-
 | `--profile` | Select a preset profile (lite/pro/ultra/cloud) that configures embedding, ASR, diarization, and inference models together. The `cloud` profile configures OpenAI inference + Jina embeddings + cloud STT (no local models). Default: lite. Overrides individual model options and env vars. |
 | `--inference-model` | Consolidated inference model (env: INFERENCE_MODEL): the OpenAI model id for the OpenAI provider, or the Hugging Face repo of the local CTranslate2 model (default repo: `jncraton/SmolLM2-135M-Instruct-ct2-int8`; default OpenAI model: `gpt-6-luna`). Under `--inference-provider=auto` the value is applied to whichever backend wins the probe. (Legacy `OPENAI_INFERENCE_MODEL` / `--openai-inference-model` are no longer read.) |
-
 | `--inference-model-dir` | Local directory holding the inference model files; overrides the repo (env: INFERENCE_MODEL_DIR). |
 | `--inference-device` | Device for inference model (default: auto; env: INFERENCE_DEVICE). `auto` selects CUDA when usable and falls back to CPU (with a stderr warning) when the CUDA 12 runtime libraries are missing. |
 | `--inference-compute-type` | Compute type for inference model (default: auto; env: INFERENCE_COMPUTE_TYPE). |
-
 | `--inference-provider` | Inference backend for LLM-assisted features: `auto` (default; OpenAI when `OPENAI_API_KEY` is set and usable, otherwise local), `openai`, or `local` (env: INFERENCE_PROVIDER). |
-
 | `--openai-base-url` | Base URL for the OpenAI API (env: OPENAI_BASE_URL; default: https://api.openai.com/v1). Shared by the OpenAI inference provider and the `EMBEDDINGS_URL=openai` embeddings alias (`{base}/embeddings`). |
 | `--smart` | Enable VectorRAG reranking with local CTranslate2 embeddings, or remote embeddings when a URL is configured. |
-
 | `--enable-bypass` | Enable automatic Anubis anti-bot challenge solving. When an Anubis-protected instance is encountered, the server attempts to solve the proof-of-work challenge and retries the request. Requires `pwsolve` (Windows) or `libanubis-solver` (Linux/macOS), with an inline Python fallback. Disabled by default. |
-
 | `--embeddings-url` | OpenAI-compatible embeddings endpoint URL (e.g. `https://api.jina.ai/v1/embeddings`). Use `openai` for the OpenAI-compatible endpoint derived from `OPENAI_BASE_URL` (`{OPENAI_BASE_URL}/embeddings`; default `https://api.openai.com/v1/embeddings`). Env var: `EMBEDDINGS_URL` (`openai` aliases the endpoint derived from `OPENAI_BASE_URL`). Bearer token: an explicitly configured full-URL endpoint requires `JINA_API_KEY` (the OpenAI key is never sent to it); the `openai` alias and the built-in default use `JINA_API_KEY` when set (a separate token for embeddings), else `OPENAI_API_KEY`. When unset: the OpenAI-compatible endpoint when the inference provider is OpenAI, otherwise local CTranslate2. |
-
 | `--embeddings-model` | Remote model name (e.g. `jina-embeddings-v5.1-omni-nano`) or local pre-converted CTranslate2 Hugging Face slug. |
-
 | `--embeddings-dim` | Requested/expected embedding dimension (default: 384). |
 
 
-
-> Note: `--embedded` is the recommended way to run locally. It starts the
-
-> SearXNG web app in-process and connects automatically. Using
-
-> `--searxng-url=http://127.0.0.1:11888` achieves the same result
-
-> but requires you to start the SearXNG server separately.
-
-
+> Note: `--embedded` is the recommended way to run locally. It starts the SearXNG web app in-process and connects automatically. Using `--searxng-url=http://127.0.0.1:11888` achieves the same result but requires you to start the SearXNG server separately.
 
 ### Remote SearXNG requirements
 
-
-
-A remote instance must permit automated search requests. The client prefers
-
-JSON output and also supports results rendered with SearXNG's simple HTML
-
-theme. If an instance rejects JSON with SearXNG's standard `403 Forbidden`
-
-response because JSON is disabled, the client retries once as an equivalent
-
-browser-style HTML search. To enable JSON explicitly, use:
+A remote instance must permit automated search requests. The client prefers JSON output and also supports results rendered with SearXNG's simple HTML theme. If an instance rejects JSON with SearXNG's standard `403 Forbidden` response because JSON is disabled, the client retries once as an equivalent browser-style HTML search. To enable JSON explicitly, use:
 
 
 
