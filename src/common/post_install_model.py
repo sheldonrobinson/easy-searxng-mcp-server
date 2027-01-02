@@ -37,6 +37,10 @@ except ImportError:  # run as a plain script (setup.py post-install)
 
 DEFAULT_PROFILE = "lite"
 
+
+def _cloud_profile_requested() -> bool:
+    return (os.getenv("PROFILE") or "").strip().lower() == "cloud"
+
 # ASR model per profile (see notes/profile-model-matrix.md).
 # ``cache_dir`` matches _SherpaOnnxASR._bundled_dir_for_repo().
 ASR_MODELS = {
@@ -97,6 +101,12 @@ def ensure_asr_model(project_root, snapshot_download):
 
     Returns a process exit code.
     """
+    if _cloud_profile_requested():
+        print(
+            "[post-install] cloud profile uses cloud STT "
+            "(ASR_PROVIDER=openai by default); skipping local ASR model download."
+        )
+        return 0
     profile = (os.getenv("PROFILE") or DEFAULT_PROFILE).strip().lower()
     spec = ASR_MODELS.get(profile)
     if spec is None:
@@ -147,6 +157,12 @@ def ensure_diar_models(project_root, snapshot_download):
 
     Returns a process exit code.
     """
+    if _cloud_profile_requested():
+        print(
+            "[post-install] cloud profile does not use local speaker "
+            "diarization; skipping diarization model download."
+        )
+        return 0
     status = 0
     for repo_id, filename, dir_name, needs_sherpa_metadata in DIAR_MODELS:
         target = project_root / "models" / dir_name
@@ -181,6 +197,16 @@ def ensure_diar_models(project_root, snapshot_download):
 
 
 def main():
+    # The cloud profile uses remote inference/embeddings/STT; there is no
+    # local model to download. Check first so cloud installs without
+    # sherpa-onnx do not see a misleading "not installed" notice.
+    if _cloud_profile_requested():
+        print(
+            "[post-install] cloud profile: no local models to download "
+            "(OpenAI inference + Jina embeddings + cloud STT)."
+        )
+        return 0
+
     # Check if sherpa-onnx is installed (indicates audio-transcription extra)
     try:
         import sherpa_onnx  # noqa: F401

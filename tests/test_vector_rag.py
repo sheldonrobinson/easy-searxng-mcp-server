@@ -1,9 +1,12 @@
 """Regression tests for local and remote VectorRAG embeddings."""
 
+import io
+import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
@@ -187,6 +190,146 @@ class VectorRAGRemoteTests(IsolatedAsyncioTestCase):
         _url, kwargs = session.requests[0]
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer jina_only")
 
+    async def test_openai_alias_prefers_jina_key_when_set(self):
+        # Explicit ``EMBEDDINGS_URL=openai`` resolves to the
+        # OpenAI-compatible endpoint; per the embeddings key matrix a
+        # separately set JINA_API_KEY is used as the token for embeddings
+        # (we are using a separate token for embeddings).
+        session = FakeEmbeddingSession([[0.25] * 384])
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "EMBEDDINGS_URL": "openai",
+                    "OPENAI_API_KEY": "oai_secret",
+                    "JINA_API_KEY": "jina_secret",
+                    "OPENAI_BASE_URL": "",
+                },
+                clear=True,
+            ),
+            patch.object(
+                adapter.aiohttp, "ClientSession", return_value=session
+            ),
+        ):
+            settings = adapter._get_embedding_settings(
+                adapter.SearXAdapterConfig()
+            )
+            rag = adapter._VectorRAG(
+                embeddings_url=settings["embeddings_url"],
+                model="text-embedding-3-small",
+            )
+            await rag._embed(["hello"])
+
+        self.assertEqual(rag._api_key, "jina_secret")
+        url, kwargs = session.requests[0]
+        self.assertEqual(url, "https://api.openai.com/v1/embeddings")
+        self.assertEqual(
+            kwargs["headers"]["Authorization"], "Bearer jina_secret"
+        )
+
+    async def test_openai_alias_falls_back_to_openai_key_when_jina_unset(self):
+        # Same endpoint with no separately set JINA_API_KEY: OPENAI_API_KEY
+        # authenticates (and no Authorization header leaks elsewhere).
+        session = FakeEmbeddingSession([[0.25] * 384])
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "EMBEDDINGS_URL": "openai",
+                    "OPENAI_API_KEY": "oai_secret",
+                    "JINA_API_KEY": "",
+                    "OPENAI_BASE_URL": "",
+                },
+                clear=True,
+            ),
+            patch.object(
+                adapter.aiohttp, "ClientSession", return_value=session
+            ),
+        ):
+            settings = adapter._get_embedding_settings(
+                adapter.SearXAdapterConfig()
+            )
+            rag = adapter._VectorRAG(
+                embeddings_url=settings["embeddings_url"],
+                model="text-embedding-3-small",
+            )
+            await rag._embed(["hello"])
+
+        self.assertEqual(rag._api_key, "oai_secret")
+        url, kwargs = session.requests[0]
+        self.assertEqual(url, "https://api.openai.com/v1/embeddings")
+        self.assertEqual(
+            kwargs["headers"]["Authorization"], "Bearer oai_secret"
+        )
+
+    async def test_openai_alias_arg_prefers_jina_key_when_set(self):
+        # Same key matrix when the alias arrives via the constructor
+        # argument (e.g. CLI --embeddings-url openai).
+        session = FakeEmbeddingSession([[0.25] * 384])
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "OPENAI_API_KEY": "oai_secret",
+                    "JINA_API_KEY": "jina_secret",
+                    "OPENAI_BASE_URL": "",
+                },
+                clear=True,
+            ),
+            patch.object(
+                adapter.aiohttp, "ClientSession", return_value=session
+            ),
+        ):
+            rag = adapter._VectorRAG(
+                embeddings_url="openai",
+                model="text-embedding-3-small",
+            )
+            await rag._embed(["hello"])
+
+        self.assertEqual(rag._api_key, "jina_secret")
+        url, kwargs = session.requests[0]
+        self.assertEqual(
+            kwargs["headers"]["Authorization"], "Bearer jina_secret"
+        )
+
+    def test_default_endpoint_prefers_jina_key_when_set(self):
+        # Default (no EMBEDDINGS_URL anywhere) + forced OpenAI provider:
+        # a separately set JINA_API_KEY is the embeddings token.
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "INFERENCE_PROVIDER": "openai",
+                    "OPENAI_API_KEY": "oai_secret",
+                    "JINA_API_KEY": "jina_secret",
+                    "OPENAI_BASE_URL": "",
+                    "EMBEDDINGS_URL": "",
+                },
+                clear=True,
+            ),
+        ):
+            rag = adapter._VectorRAG()
+
+        self.assertEqual(rag._api_key, "jina_secret")
+
+    def test_default_endpoint_falls_back_to_openai_key_when_jina_unset(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "INFERENCE_PROVIDER": "openai",
+                    "OPENAI_API_KEY": "oai_secret",
+                    "JINA_API_KEY": "",
+                    "OPENAI_BASE_URL": "",
+                    "EMBEDDINGS_URL": "",
+                },
+                clear=True,
+            ),
+        ):
+            rag = adapter._VectorRAG()
+
+        self.assertEqual(rag._api_key, "oai_secret")
+
     def test_embeddings_url_resolves_full_jina_url(self):
         # A full URL is used as-is; model/dim come from the environment.
         with patch.dict(
@@ -233,11 +376,10 @@ class VectorRAGRemoteTests(IsolatedAsyncioTestCase):
             )
         self.assertEqual(settings["embeddings_url"], "openai")
 
-    async def test_full_endpoint_is_not_suffixed_and_empty_key_is_allowed(self):
+    async def test_full_endpoint_is_not_suffixed_when_jina_key_set(self):
         session = FakeEmbeddingSession([[0.5]])
         environment = dict(os.environ)
-        environment.pop("OPENAI_API_KEY", None)
-        environment.pop("JINA_API_KEY", None)
+        environment["JINA_API_KEY"] = "jina_test"
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(
@@ -253,7 +395,162 @@ class VectorRAGRemoteTests(IsolatedAsyncioTestCase):
 
         url, kwargs = session.requests[0]
         self.assertEqual(url, "https://example.test/v1/embeddings")
-        self.assertNotIn("Authorization", kwargs["headers"])
+        self.assertEqual(
+            kwargs["headers"]["Authorization"], "Bearer jina_test"
+        )
+
+    def test_custom_endpoint_requires_jina_key(self):
+        # An explicitly configured full-URL endpoint must never receive
+        # OPENAI_API_KEY; without JINA_API_KEY it is a configuration error.
+        environment = dict(os.environ)
+        environment.pop("JINA_API_KEY", None)
+        environment["OPENAI_API_KEY"] = "oai_test_key"
+        with patch.dict(os.environ, environment, clear=True):
+            with self.assertRaises(RuntimeError) as raised:
+                adapter._VectorRAG(
+                    embeddings_url="https://example.test/v1/embeddings/",
+                    model="remote-model",
+                    dim=1,
+                )
+        self.assertIn("JINA_API_KEY", str(raised.exception))
+
+
+class _FakeUrllibResp:
+    def __init__(self, payload):
+        self.status = 200
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class EmbeddingsOpenAIDefaultTests(unittest.TestCase):
+    """Defaults when EMBEDDINGS_URL is not configured."""
+
+    @staticmethod
+    def _reset_probe():
+        import common.inference as ci
+
+        return patch.object(ci, "_shared_openai", None)
+
+    def test_provider_openai_defaults_to_openai_embeddings_endpoint(self):
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "INFERENCE_PROVIDER": "openai",
+                    "OPENAI_API_KEY": "oai_key",
+                    "JINA_API_KEY": "jina_test",  # separate token for embeddings: used
+                    "OPENAI_BASE_URL": "",
+                    "EMBEDDINGS_URL": "",
+                    "EMBEDDINGS_MODEL": "",
+                },
+                clear=True,
+            ),
+            self._reset_probe(),
+        ):
+            rag = adapter._VectorRAG()
+
+        self.assertEqual(
+            rag._embeddings_url, "https://api.openai.com/v1/embeddings"
+        )
+        self.assertEqual(rag._api_key, "jina_test")
+        self.assertEqual(rag._model, "")
+
+    def test_provider_openai_default_honors_openai_base_url(self):
+        for base in ("http://gw.test/v1", "http://gw.test/v1/"):
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "INFERENCE_PROVIDER": "openai",
+                        "OPENAI_API_KEY": "oai_key",
+                        "OPENAI_BASE_URL": base,
+                        "EMBEDDINGS_URL": "",
+                    },
+                    clear=True,
+                ),
+                self._reset_probe(),
+            ):
+                rag = adapter._VectorRAG(dim=768)
+            self.assertEqual(rag._embeddings_url, "http://gw.test/v1/embeddings")
+
+    def test_provider_local_keeps_local_ct2_default(self):
+        with patch.dict(
+            os.environ,
+            {
+                "INFERENCE_PROVIDER": "local",
+                "OPENAI_API_KEY": "oai_key",
+                "EMBEDDINGS_URL": "",
+            },
+            clear=True,
+        ):
+            rag = adapter._VectorRAG()
+
+        self.assertIsNone(rag._embeddings_url)
+        self.assertEqual(rag._model, adapter.DEFAULT_LOCAL_EMBEDDINGS_MODEL)
+
+    def test_provider_auto_with_usable_key_defaults_to_openai(self):
+        def fake_urlopen(req, timeout=None):
+            return _FakeUrllibResp(
+                {"choices": [{"message": {"content": "pong"}}]}
+            )
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "INFERENCE_PROVIDER": "auto",
+                    "OPENAI_API_KEY": "oai_key",
+                    "OPENAI_BASE_URL": "",
+                    "EMBEDDINGS_URL": "",
+                },
+                clear=True,
+            ),
+            self._reset_probe(),
+            patch("common.inference._urlopen", new=fake_urlopen),
+        ):
+            rag = adapter._VectorRAG(dim=768)
+
+        self.assertEqual(
+            rag._embeddings_url, "https://api.openai.com/v1/embeddings"
+        )
+        self.assertEqual(rag._api_key, "oai_key")
+
+    def test_provider_auto_with_unusable_key_keeps_local_ct2_default(self):
+        def fake_urlopen(req, timeout=None):
+            raise urllib.error.HTTPError(
+                req.full_url,
+                403,
+                "forbidden",
+                None,
+                io.BytesIO(b'{"error":{"message":"Upgrade your plan"}}'),
+            )
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "INFERENCE_PROVIDER": "auto",
+                    "OPENAI_API_KEY": "oai_key",
+                    "OPENAI_BASE_URL": "",
+                    "EMBEDDINGS_URL": "",
+                },
+                clear=True,
+            ),
+            self._reset_probe(),
+            patch("common.inference._urlopen", new=fake_urlopen),
+        ):
+            rag = adapter._VectorRAG()
+
+        self.assertIsNone(rag._embeddings_url)
+        self.assertEqual(rag._model, adapter.DEFAULT_LOCAL_EMBEDDINGS_MODEL)
 
 
 class VectorRAGLocalTests(IsolatedAsyncioTestCase):
@@ -607,6 +904,44 @@ class VectorRAGConfigurationTests(IsolatedAsyncioTestCase):
         self.assertEqual(config.embeddings_url, "openai")
         self.assertEqual(config.embeddings_model, "text-embedding-3-small")
         self.assertEqual(config.embeddings_dim, 768)
+
+    async def test_smart_cli_cloud_profile_uses_jina_endpoint(self):
+        # The cloud profile configures its own matched Jina pair; it must
+        # survive a usable OpenAI key (no probe, no skip of embeddings).
+        config = self.invoke_main(
+            ["--smart", "--profile", "cloud"],
+            {"OPENAI_API_KEY": "oai_key", "JINA_API_KEY": "jina_test"},
+        )
+        self.assertTrue(config.smart)
+        self.assertEqual(
+            config.embeddings_url, "https://api.jina.ai/v1/embeddings"
+        )
+        self.assertEqual(
+            config.embeddings_model, "jina-embeddings-v5.1-omni-nano"
+        )
+        self.assertEqual(config.embeddings_dim, 768)
+
+    async def test_smart_cli_with_openai_provider_uses_remote_default(self):
+        # No endpoint configured anywhere: the OpenAI-compatible endpoint is
+        # the default, so the profile's local embeddings are skipped and no
+        # local slug is sent to the remote server.
+        config = self.invoke_main(
+            ["--smart"],
+            {"INFERENCE_PROVIDER": "openai", "OPENAI_API_KEY": "oai_key"},
+        )
+        self.assertTrue(config.smart)
+        self.assertIsNone(config.embeddings_url)
+        self.assertIsNone(config.embeddings_model)
+
+    async def test_smart_cli_with_local_provider_uses_local_default(self):
+        config = self.invoke_main(
+            ["--smart"],
+            {"INFERENCE_PROVIDER": "local", "OPENAI_API_KEY": "oai_key"},
+        )
+        self.assertEqual(
+            config.embeddings_model,
+            "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8",
+        )
 
     async def test_smart_cli_uses_jina_embeddings_url(self):
         config = self.invoke_main(

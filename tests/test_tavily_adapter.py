@@ -845,7 +845,7 @@ class ModelConfigTests(unittest.TestCase):
     """CLI/env configuration of ASR + diarization model locations."""
 
     MODEL_ENV_KEYS = (
-        "SHERPA_ASR_MODEL_REPO",
+        "ASR_MODEL",
         "SHERPA_ASR_MODEL_DIR",
         "SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL",
         "SHERPA_ASR_DIARIZE_SEGMENTATION_DIR",
@@ -868,17 +868,17 @@ class ModelConfigTests(unittest.TestCase):
         }
         return patch.dict(os.environ, env, clear=True)
 
-    def test_asr_repo_accessor_uses_env_override(self):
+    def test_asr_model_accessor_uses_env_override(self):
         import os
 
         with self._clear_model_env():
             self.assertEqual(
-                adapter._asr_model_repo(), adapter.SHERPA_ASR_MODEL_REPO
+                adapter._asr_model(), adapter.DEFAULT_ASR_MODEL_REPO
             )
             with patch.dict(
-                os.environ, {"SHERPA_ASR_MODEL_REPO": "owner/custom-asr"}
+                os.environ, {"ASR_MODEL": "owner/custom-asr"}
             ):
-                self.assertEqual(adapter._asr_model_repo(), "owner/custom-asr")
+                self.assertEqual(adapter._asr_model(), "owner/custom-asr")
 
     def test_asr_dir_resolution_precedence(self):
         import os
@@ -886,7 +886,7 @@ class ModelConfigTests(unittest.TestCase):
         with self._clear_model_env():
             asr = adapter._SherpaOnnxASR()
             self.assertEqual(asr._model_dir, asr.BUNDLED_MODEL_DIR)
-            with patch.dict(os.environ, {"SHERPA_ASR_MODEL_REPO": "owner/custom-asr"}):
+            with patch.dict(os.environ, {"ASR_MODEL": "owner/custom-asr"}):
                 derived = adapter._SherpaOnnxASR()._model_dir
                 self.assertTrue(
                     derived.replace("\\", "/").endswith(
@@ -1032,7 +1032,7 @@ class ModelConfigTests(unittest.TestCase):
                     "_find_model_files",
                     side_effect=[files],
                 ), patch.dict(
-                    os.environ, {"SHERPA_ASR_MODEL_REPO": "owner/custom-asr"},
+                    os.environ, {"ASR_MODEL": "owner/custom-asr"},
                 ):
                     result = asr._download_model_files()
                 self.assertEqual(result, files)
@@ -1390,7 +1390,7 @@ class AsrModelKindTests(unittest.TestCase):
 
         with patch.dict(os.environ):
             os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
-            os.environ.pop("SHERPA_ASR_MODEL_REPO", None)
+            os.environ.pop("ASR_MODEL", None)
             self.assertEqual(adapter._asr_model_type(), "transducer")
 
     def test_xasr_repo_detects_transducer(self):
@@ -1398,7 +1398,7 @@ class AsrModelKindTests(unittest.TestCase):
 
         with patch.dict(os.environ):
             os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
-            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+            os.environ["ASR_MODEL"] = (
                 "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-"
                 "zh-en-punct-int8-2026-06-03"
             )
@@ -1409,7 +1409,7 @@ class AsrModelKindTests(unittest.TestCase):
 
         with patch.dict(os.environ):
             os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
-            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+            os.environ["ASR_MODEL"] = (
                 "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano"
             )
             self.assertEqual(adapter._asr_model_type(), "cohere_transcribe")
@@ -1419,7 +1419,7 @@ class AsrModelKindTests(unittest.TestCase):
 
         with patch.dict(os.environ):
             os.environ.pop("SHERPA_ASR_MODEL_TYPE", None)
-            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+            os.environ["ASR_MODEL"] = (
                 "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8"
             )
             self.assertEqual(adapter._asr_model_type(), "nemo_transducer")
@@ -1428,7 +1428,7 @@ class AsrModelKindTests(unittest.TestCase):
         import os
 
         with patch.dict(os.environ):
-            os.environ["SHERPA_ASR_MODEL_REPO"] = (
+            os.environ["ASR_MODEL"] = (
                 "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano"
             )
             os.environ["SHERPA_ASR_MODEL_TYPE"] = "transducer"

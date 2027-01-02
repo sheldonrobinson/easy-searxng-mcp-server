@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "easy-searxng-mcp-server"
 dynamic = ["version"]
-description = "Open-source MCP server for SearXNG metasearch with VectorRAG reranking, audio transcription (profile-selectable sherpa-onnx ASR), and multi-format document intelligence (Xberg)"
+description = "Open-source MCP server for SearXNG metasearch with VectorRAG reranking, audio transcription (profile-selectable sherpa-onnx ASR or cloud STT), and multi-format document intelligence (Xberg)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
@@ -43,6 +43,7 @@ dependencies = [
     "anyio",
     "pydantic",
     "aiohttp",
+    "requests>=2.31",
     "beautifulsoup4",
     "trafilatura>=2.0,<2.1; python_version < '3.10'",
     "trafilatura>=2.0,<3; python_version >= '3.10'",

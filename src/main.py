@@ -45,6 +45,7 @@ from searxng_mcp.adapters import SearchResult, SearchResultCollection
 from searxng_mcp.auto_select import select_instance, select_instances
 
 from common.config import setup_logger
+from common.inference import inference_backend_is_openai
 from unified_search import (
     router as unified_router,
     available_providers as unified_available_providers,
@@ -67,7 +68,7 @@ from unified_search import (
 from llm_search.adapter import (
     DEFAULT_EMBEDDINGS_DIM,
     DEFAULT_LOCAL_EMBEDDINGS_MODEL,
-    SHERPA_ASR_MODEL_REPO,
+    DEFAULT_ASR_MODEL_REPO,
     SHERPA_DIARIZE_EMBEDDING_FILE,
     SHERPA_DIARIZE_EMBEDDING_REPO,
     SHERPA_DIARIZE_SEGMENTATION_FILE,
@@ -911,10 +912,9 @@ class KonnekMCPServer:
                 UNIFIED_NEWS_TOOL.name,
                 UNIFIED_LEGAL_TOOL.name,
             }
+            arguments = request.arguments or {}
             if request.name in unified_tool_names:
                 return await _handle_unified_tool(request.name, arguments)
-
-            arguments = request.arguments or {}
             query = arguments.get("query")
 
             if not query or not isinstance(query, str) or not query.strip():
@@ -1346,23 +1346,24 @@ def _is_stdio_pipe_error(exc: BaseException) -> bool:
 
 
 _MODEL_OPTION_ENV_VARS = {
-    "asr_model_repo": "SHERPA_ASR_MODEL_REPO",
     "asr_model_dir": "SHERPA_ASR_MODEL_DIR",
     "asr_model_type": "SHERPA_ASR_MODEL_TYPE",
-    "diar_segmentation_model": "SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL",
-    "diar_segmentation_dir": "SHERPA_ASR_DIARIZE_SEGMENTATION_DIR",
-    "diar_segmentation_repo": "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO",
-    "diar_segmentation_file": "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE",
-    "diar_embedding_model": "SHERPA_ASR_DIARIZE_EMBEDDING_MODEL",
-    "diar_embedding_dir": "SHERPA_ASR_DIARIZE_EMBEDDING_DIR",
-    "diar_embedding_repo": "SHERPA_ASR_DIARIZE_EMBEDDING_REPO",
-    "diar_embedding_file": "SHERPA_ASR_DIARIZE_EMBEDDING_FILE",
-    "inference_model_repo": "INFERENCE_MODEL_REPO",
+    "diarize_segmentation_model": "SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL",
+    "diarize_segmentation_dir": "SHERPA_ASR_DIARIZE_SEGMENTATION_DIR",
+    "diarize_segmentation_repo": "SHERPA_ASR_DIARIZE_SEGMENTATION_REPO",
+    "diarize_segmentation_file": "SHERPA_ASR_DIARIZE_SEGMENTATION_FILE",
+    "diarize_embedding_model": "SHERPA_ASR_DIARIZE_EMBEDDING_MODEL",
+    "diarize_embedding_dir": "SHERPA_ASR_DIARIZE_EMBEDDING_DIR",
+    "diarize_embedding_repo": "SHERPA_ASR_DIARIZE_EMBEDDING_REPO",
+    "diarize_embedding_file": "SHERPA_ASR_DIARIZE_EMBEDDING_FILE",
+    "asr_provider": "ASR_PROVIDER",
+    "asr_model": "ASR_MODEL",
+    "stt_transcribe_url": "STT_TRANSCRIBE_URL",
+    "inference_model": "INFERENCE_MODEL",
     "inference_model_dir": "INFERENCE_MODEL_DIR",
     "inference_device": "INFERENCE_DEVICE",
     "inference_compute_type": "INFERENCE_COMPUTE_TYPE",
     "inference_provider": "INFERENCE_PROVIDER",
-    "openai_inference_model": "OPENAI_INFERENCE_MODEL",
     "openai_base_url": "OPENAI_BASE_URL",
 }
 
@@ -1384,6 +1385,46 @@ def _apply_model_options(args) -> None:
 
 def main() -> None:
     """Main entry point for Konnek SearXNG MCP Server."""
+    if os.getenv("INFERENCE_MODEL_REPO"):
+        # One-time migration notice: the local-repo-specific knob was
+        # subsumed into the consolidated INFERENCE_MODEL (interpreted per
+        # active backend). Warn instead of failing so existing deployments
+        # get a clear signal without breaking.
+        print(
+            "Warning: INFERENCE_MODEL_REPO is no longer read; "
+            "use INFERENCE_MODEL instead (interpreted per active backend; "
+            "the Hugging Face repo slug for the local CTranslate2 backend, "
+            "the model id for OpenAI).",
+            file=sys.stderr,
+        )
+    if os.getenv("OPENAI_INFERENCE_MODEL"):
+        # One-time migration notice: the OpenAI-specific knob was
+        # subsumed into the consolidated INFERENCE_MODEL.
+        print(
+            "Warning: OPENAI_INFERENCE_MODEL is no longer read; "
+            "use INFERENCE_MODEL instead (interpreted per active backend; "
+            "the model id for OpenAI).",
+            file=sys.stderr,
+        )
+    if os.getenv("SHERPA_ASR_MODEL_REPO"):
+        # One-time migration notice: the repo-specific knob was
+        # subsumed into the consolidated ASR_MODEL (interpreted per
+        # active backend: the Hugging Face repo slug for the local
+        # sherpa-onnx backends, the model id for the cloud STT providers).
+        print(
+            "Warning: SHERPA_ASR_MODEL_REPO is no longer read; "
+            "use ASR_MODEL instead (interpreted per active backend; "
+            "the Hugging Face repo slug for the local backends, "
+            "the model id for the cloud STT providers).",
+            file=sys.stderr,
+        )
+    if any((a or "").startswith("--diar-") for a in sys.argv[1:]):
+        # One-time migration notice: --diar-* was renamed to --diarize-*.
+        print(
+            "Warning: --diar-* options are deprecated; use --diarize-* "
+            "instead (same SHERPA_ASR_DIARIZE_* environment variables).",
+            file=sys.stderr,
+        )
     version = _get_package_version()
     parser = argparse.ArgumentParser(
         description=(
@@ -1475,31 +1516,34 @@ def main() -> None:
         "--profile",
         type=str,
         default=None,
-        choices=["lite", "pro", "ultra"],
+        choices=["lite", "pro", "ultra", "cloud"],
         help=(
             "Select a preset profile that configures embedding, ASR, "
             "diarization, and inference models together. Overrides individual "
             "model options and environment variables. Profiles: "
             "lite (fast, 384-dim MiniLM-L12, x-ASR zh-en, pyannote seg, "
-            "Monad LLM), "
+            "SmolLM2-Instruct LLM), "
             "pro (balanced, 768-dim Granite multilingual, Parakeet ASR, "
             "reverb-diarization-v1, Qwen3.5-0.8B LLM), "
             "ultra (best quality, 1024-dim Arctic Embed, Whisper large-v3, "
-            "reverb-diarization-v2, Qwen3.5-4B LLM). "
+            "reverb-diarization-v2, Qwen3.5-4B LLM), "
+            "cloud (OpenAI inference + Jina embeddings endpoint + cloud STT; "
+            "no local models). "
             "Default: lite (uses individual options/env vars to override)."
         ),
     )
 
     parser.add_argument(
-        "--inference-model-repo",
+        "--inference-model",
         type=str,
         default=None,
         help=(
-            "Hugging Face repo of the inference LLM model "
-            "(default: jncraton/Monad-ct2-int8; env: INFERENCE_MODEL_REPO). "
-            "Ignored when --profile is set unless explicitly provided. "
-            "Applies when the local inference backend is active "
-            "(see --inference-provider)."
+            "Consolidated inference model (env: INFERENCE_MODEL). "
+            "Interpreted per active backend: the OpenAI model id for the "
+            "OpenAI inference provider (default: gpt-6-luna), or the Hugging "
+            "Face repo of the local CTranslate2 model (default: "
+            "jncraton/SmolLM2-135M-Instruct-ct2-int8). Under --inference-provider=auto the "
+            "value is applied to whichever backend wins the probe. "
         ),
     )
     parser.add_argument(
@@ -1540,18 +1584,8 @@ def main() -> None:
             "INFERENCE_PROVIDER). 'auto' (default) uses OpenAI Chat "
             "Completions when OPENAI_API_KEY is set and usable, otherwise "
             "the local CTranslate2 model; 'openai' forces OpenAI (model: "
-            "OPENAI_INFERENCE_MODEL, default gpt-6-luna); 'local' forces "
-            "the local model."
-        ),
-    )
-    parser.add_argument(
-        "--openai-inference-model",
-        type=str,
-        default=None,
-        help=(
-            "OpenAI model used by the OpenAI inference provider "
-            "(env: OPENAI_INFERENCE_MODEL; default: gpt-6-luna). Also used "
-            "for the one-time probe in 'auto' mode."
+            "INFERENCE_MODEL, default gpt-6-luna); 'local' forces the "
+            "local model."
         ),
     )
     parser.add_argument(
@@ -1582,9 +1616,13 @@ def main() -> None:
             "OpenAI-compatible embeddings endpoint URL, or 'openai' to use "
             "the shared OpenAI base URL ({OPENAI_BASE_URL}/embeddings; "
             "default: https://api.openai.com/v1/embeddings). Env var: "
-            "EMBEDDINGS_URL; JINA_API_KEY, when set, is sent as the Bearer "
-            "token instead of OPENAI_API_KEY (e.g. for the Jina endpoint "
-            "https://api.jina.ai/v1/embeddings)."
+            "EMBEDDINGS_URL; an explicitly configured full-URL endpoint "
+            "requires JINA_API_KEY (the OpenAI key is never sent to it); "
+            "the 'openai' alias and the built-in default use JINA_API_KEY "
+            "when set, else OPENAI_API_KEY. Unset: when the inference "
+            "provider is OpenAI, the OpenAI-compatible embeddings endpoint "
+            "derived from OPENAI_BASE_URL (or the default OpenAI API) is "
+            "used; otherwise local CTranslate2."
         ),
     )
     parser.add_argument(
@@ -1609,15 +1647,6 @@ def main() -> None:
         "diarization. Each option overrides the matching environment "
         "variable; unset options fall back to the environment and then "
         "to the built-in defaults.",
-    )
-    model_group.add_argument(
-        "--asr-model-repo",
-        type=str,
-        default=None,
-        help=(
-            "Hugging Face repo of the speech transcription model "
-            f"(default: {SHERPA_ASR_MODEL_REPO}; env: SHERPA_ASR_MODEL_REPO)."
-        ),
     )
     model_group.add_argument(
         "--asr-model-dir",
@@ -1646,7 +1675,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-segmentation-model",
+        "--diarize-segmentation-model",
+        dest="diarize_segmentation_model",
         type=str,
         default=None,
         help=(
@@ -1655,7 +1685,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-segmentation-dir",
+        "--diarize-segmentation-dir",
+        dest="diarize_segmentation_dir",
         type=str,
         default=None,
         help=(
@@ -1664,7 +1695,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-segmentation-repo",
+        "--diarize-segmentation-repo",
+        dest="diarize_segmentation_repo",
         type=str,
         default=None,
         help=(
@@ -1674,7 +1706,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-segmentation-file",
+        "--diarize-segmentation-file",
+        dest="diarize_segmentation_file",
         type=str,
         default=None,
         help=(
@@ -1684,7 +1717,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-embedding-model",
+        "--diarize-embedding-model",
+        dest="diarize_embedding_model",
         type=str,
         default=None,
         help=(
@@ -1693,7 +1727,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-embedding-dir",
+        "--diarize-embedding-dir",
+        dest="diarize_embedding_dir",
         type=str,
         default=None,
         help=(
@@ -1702,7 +1737,8 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-embedding-repo",
+        "--diarize-embedding-repo",
+        dest="diarize_embedding_repo",
         type=str,
         default=None,
         help=(
@@ -1712,13 +1748,95 @@ def main() -> None:
         ),
     )
     model_group.add_argument(
-        "--diar-embedding-file",
+        "--diarize-embedding-file",
+        dest="diarize_embedding_file",
         type=str,
         default=None,
         help=(
             "File to download from the embedding repo "
             f"(default: {SHERPA_DIARIZE_EMBEDDING_FILE}; "
             "env: SHERPA_ASR_DIARIZE_EMBEDDING_FILE)."
+        ),
+    )
+    # Deprecated aliases (same dests): --diar-* was renamed to --diarize-*.
+    # Kept working with a one-time stderr warning (see main()); hidden
+    # from --help.
+    for _dest in (
+        "diarize_segmentation_model",
+        "diarize_segmentation_dir",
+        "diarize_segmentation_repo",
+        "diarize_segmentation_file",
+        "diarize_embedding_model",
+        "diarize_embedding_dir",
+        "diarize_embedding_repo",
+        "diarize_embedding_file",
+    ):
+        model_group.add_argument(
+            f"--diar-{_dest.removeprefix('diarize_').replace('_', '-')}",
+            dest=_dest,
+            type=str,
+            default=None,
+            help=argparse.SUPPRESS,
+        )
+    model_group.add_argument(
+        "--asr-provider",
+        type=str,
+        default=None,
+        choices=["local", "lite", "pro", "ultra", "openai", "elevenlabs", "rewind", "openrouter"],
+        help=(
+            "Speech-to-text backend (env: ASR_PROVIDER; default: unset, "
+            "which keeps the classic profile/environment resolution with "
+            "sherpa-onnx). Cloud providers upload the file instead of "
+            "running a local model: 'openai' (OPENAI_API_KEY; "
+            "gpt-transcribe), 'elevenlabs' (ELEVENLABS_API_KEY; scribe_v2), "
+            "'rewind' (REWIND_API_KEY; no model), 'openrouter' "
+            "(OPENROUTER_API_KEY; fish-audio/transcribe-2-pro:free). "
+            "'lite'/'pro'/'ultra' force the sherpa-onnx ASR preset of "
+            "that profile; 'local' is an alias for the 'pro' preset. "
+            "Speaker diarization is local-only; the cloud path logs a "
+            "warning and continues without speaker labels. Key isolation: "
+            "'openai' uses STT_API_KEY when set (any endpoint, a separate "
+            "token for transcription), else OPENAI_API_KEY; a custom "
+            "STT_TRANSCRIBE_URL requires STT_API_KEY - the OpenAI key is "
+            "never sent to a custom endpoint; other providers use "
+            "STT_API_KEY if set, else their own key. Local backends need "
+            "no API keys."
+        ),
+    )
+    model_group.add_argument(
+        "--asr-model",
+        type=str,
+        default=None,
+        help=(
+            "Model for speech-to-text (env: ASR_MODEL). Interpreted "
+            "per active backend: for cloud "
+            "providers: the model id; blank/unset selects the provider "
+            "default (gpt-transcribe for openai, scribe_v2 for "
+            "elevenlabs, fish-audio/transcribe-2-pro:free for "
+            "openrouter; rewind takes no model). For local backends "
+            "(ASR_PROVIDER=local|lite|pro|ultra): a Hugging Face repo "
+            f"slug (default: {DEFAULT_ASR_MODEL_REPO}). Local backends "
+            "pin the profile ASR preset when this is unset."
+        ),
+    )
+    model_group.add_argument(
+        "--stt-transcribe-url",
+        type=str,
+        default=None,
+        help=(
+            "Endpoint override for cloud STT (env: STT_TRANSCRIBE_URL). "
+            "Used as-is with the provider's credential. 'openai' with a "
+            "custom URL requires STT_API_KEY (the OpenAI key is never "
+            "sent to a custom endpoint); 'openai' alone aliases the "
+            "default transcription endpoint, and STT_API_KEY when set is "
+            "used for the default/openai-alias endpoint (a separate "
+            "token for transcription); other providers use STT_API_KEY "
+            "if set, else their own key. Defaults: openai "
+            "{OPENAI_BASE_URL}/audio/transcriptions, elevenlabs "
+            "https://api.elevenlabs.io/v1/speech-to-text, rewind "
+            "https://api.rewind.ai/v1/stt/, openrouter "
+            "https://openrouter.ai/api/v1/audio/transcriptions. "
+            "Ignored when ASR_PROVIDER selects a local backend."
         ),
     )
 
@@ -1750,59 +1868,135 @@ def main() -> None:
         profile = os.getenv("PROFILE", "lite")
     if profile is not None:
         profile = profile.strip().lower()
-    if profile not in ("lite", "pro", "ultra"):
-        parser.error(f"Invalid --profile value: {profile!r}. Choose from: lite, pro, ultra")
+    if profile not in ("lite", "pro", "ultra", "cloud"):
+        parser.error(
+            f"Invalid --profile value: {profile!r}. Choose from: lite, pro, ultra, cloud"
+        )
 
     # Define profile presets
     PROFILES = {
         "lite": {
             "embeddings_model": "keisuke-miyako/all-MiniLM-L12-v2-ct2-int8",
             "embeddings_dim": 384,
-            "asr_model_repo": "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
+            "asr_model": "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
             "asr_model_type": "transducer",
-            "diar_segmentation_repo": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
-            "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
-            "inference_model_repo": "jncraton/Monad-ct2-int8",
+            "diarize_segmentation_repo": "csukuangfj/sherpa-onnx-pyannote-segmentation-3-0",
+            "diarize_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+            "inference_model": "jncraton/SmolLM2-135M-Instruct-ct2-int8",
             "inference_device": "auto",
             "inference_compute_type": "auto",
         },
         "pro": {
             "embeddings_model": "keisuke-miyako/granite-embedding-278m-multilingual-ct2-int8",
             "embeddings_dim": 768,
-            "asr_model_repo": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+            "asr_model": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
             "asr_model_type": "nemo_transducer",
-            "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v1",
-            "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
-            "inference_model_repo": "jncraton/Qwen3.5-0.8B-ct2-int8",
+            "diarize_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v1",
+            "diarize_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+            "inference_model": "jncraton/Qwen3.5-0.8B-ct2-int8",
             "inference_device": "auto",
             "inference_compute_type": "auto",
         },
         "ultra": {
             "embeddings_model": "keisuke-miyako/snowflake-arctic-embed-m-v2.0-ct2-float16",
             "embeddings_dim": 1024,
-            "asr_model_repo": "csukuangfj/sherpa-onnx-whisper-large-v3",
+            "asr_model": "csukuangfj/sherpa-onnx-whisper-large-v3",
             "asr_model_type": "whisper",
-            "diar_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v2",
-            "diar_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
-            "inference_model_repo": "jncraton/Qwen3.5-4B-ct2-int8",
+            "diarize_segmentation_repo": "csukuangfj/sherpa-onnx-reverb-diarization-v2",
+            "diarize_embedding_repo": "welcomyou/campplus-3dspeaker-200k-onnx",
+            "inference_model": "jncraton/Qwen3.5-4B-ct2-int8",
             "inference_device": "auto",
             "inference_compute_type": "auto",
+        },
+        "cloud": {
+            "inference_provider": "openai",
+            "inference_model": "gpt-6-luna",
+            "embeddings_model": "jina-embeddings-v5.1-omni-nano",
+            "embeddings_dim": 768,
+            "embeddings_url": "https://api.jina.ai/v1/embeddings",
+            "asr_provider": "openai",
         },
     }
 
     preset = PROFILES[profile]
+    # CLI-time values of the local ASR knobs (before profile fill-ins);
+    # used below to give an explicit local ASR_PROVIDER precedence over
+    # the profile's ASR preset.
+    _cli_asr_model = args.asr_model
+    _cli_asr_type = args.asr_model_type
     # Only apply profile defaults if the user didn't explicitly override via CLI
     # (argparse defaults to None, so we can check if the value is still None)
     # Profile embedding settings (embeddings_model, embeddings_dim) only apply
-    # when NO embeddings_url is configured (local models only).
+    # when NO remote embeddings endpoint will be used (local models only).
+    # The effective provider preference is evaluated without probing the
+    # network: a CLI flag or a preset may force the provider ('openai' or
+    # 'local'); only 'auto' consults the shared OpenAI probe.
+    _pref = (
+        (args.inference_provider or "").strip().lower()
+        or (preset.get("inference_provider") or "").strip().lower()
+        or (os.getenv("INFERENCE_PROVIDER") or "").strip().lower()
+        or "auto"
+    )
+    if _pref == "openai":
+        _backend_openai = True
+    elif _pref == "local":
+        _backend_openai = False
+    else:
+        _backend_openai = inference_backend_is_openai()
     embeddings_url_configured = bool(
-        args.embeddings_url or os.getenv("EMBEDDINGS_URL")
+        args.embeddings_url
+        or os.getenv("EMBEDDINGS_URL")
+        or _backend_openai
+    )
+    # A preset that configures its own embeddings endpoint always wins:
+    # keep its matching model/dim pair, but only when the preset's own
+    # URL is actually in effect (not when the user or the environment
+    # override the embeddings URL).
+    preset_configures_url = (
+        "embeddings_url" in preset
+        and not args.embeddings_url
+        and not os.getenv("EMBEDDINGS_URL")
     )
     for key, val in preset.items():
-        if key in ("embeddings_model", "embeddings_dim") and embeddings_url_configured:
+        if (
+            key in ("embeddings_model", "embeddings_dim")
+            and embeddings_url_configured
+            and not preset_configures_url
+        ):
             continue  # Skip profile embedding settings for remote endpoints
         if getattr(args, key.replace('-', '_'), None) is None:
             setattr(args, key.replace('-', '_'), val)
+
+    # Local speech backends: an explicit lite|pro|ultra|local ASR_PROVIDER
+    # (CLI flag or env var; the CLI flag wins) pins the sherpa ASR preset,
+    # independent of the --profile ASR fill-ins. 'local' is an alias for
+    # the 'pro' preset. Repo precedence: --asr-model / ASR_MODEL (CLI
+    # wins over the env var) > preset repo; --asr-model-type > preset
+    # type. Explicit selection also outranks a stale
+    # SHERPA_ASR_MODEL_REPO in the environment (it is no longer read).
+    _LOCAL_ASR_PRESETS = {
+        "lite": (
+            "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
+            "transducer",
+        ),
+        "pro": (
+            "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+            "nemo_transducer",
+        ),
+        "ultra": (
+            "csukuangfj/sherpa-onnx-whisper-large-v3",
+            "whisper",
+        ),
+    }
+    _LOCAL_ASR_PRESETS["local"] = _LOCAL_ASR_PRESETS["pro"]
+    _asr_pref = (args.asr_provider or "").strip().lower() or (
+        os.getenv("ASR_PROVIDER") or ""
+    ).strip().lower()
+    if _asr_pref in _LOCAL_ASR_PRESETS:
+        _preset_repo, _preset_type = _LOCAL_ASR_PRESETS[_asr_pref]
+        _explicit = (_cli_asr_model or os.getenv("ASR_MODEL") or "").strip()
+        args.asr_model = _explicit or _preset_repo
+        args.asr_model_type = _cli_asr_type or _preset_type
 
     # Export the resolved speech/inference model options (CLI > profile >
     # environment) so the transcriber/TeapotLLM pick them up via env.
@@ -1816,12 +2010,31 @@ def main() -> None:
     else:
         embeddings_url = None
 
+    # Embeddings key isolation (fail fast): an explicitly configured
+    # full-URL endpoint requires JINA_API_KEY; the OpenAI key is never
+    # sent to a custom endpoint. 'openai' aliases the default endpoint.
+    if embeddings_url and embeddings_url.strip().lower() != "openai":
+        if not (os.getenv("JINA_API_KEY") or "").strip():
+            parser.error(
+                "EMBEDDINGS_URL is set to an explicit endpoint "
+                f"({embeddings_url.strip()}) but JINA_API_KEY is not "
+                "set. Set JINA_API_KEY to the bearer token for that "
+                "endpoint (the OpenAI key is never sent to a custom "
+                "endpoint), or unset EMBEDDINGS_URL to use the default "
+                "OpenAI-compatible endpoint / local CTranslate2 embeddings."
+            )
+
     if args.embeddings_model:
         embeddings_model = args.embeddings_model
     elif os.getenv("EMBEDDINGS_MODEL"):
         embeddings_model = os.getenv("EMBEDDINGS_MODEL")
     elif not embeddings_url:
-        embeddings_model = DEFAULT_LOCAL_EMBEDDINGS_MODEL
+        # No endpoint configured anywhere: the OpenAI-compatible endpoint is
+        # the default when OpenAI serves the effective inference backend;
+        # otherwise a local pre-converted CTranslate2 model.
+        embeddings_model = (
+            None if inference_backend_is_openai() else DEFAULT_LOCAL_EMBEDDINGS_MODEL
+        )
     else:
         # Preserve support for remote servers with one preloaded model.
         embeddings_model = None

@@ -16,7 +16,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from common import inference  # noqa: E402
-from common.inference import OpenAIInference, get_inference_provider  # noqa: E402
+from common.inference import (  # noqa: E402
+    OpenAIInference,
+    get_inference_provider,
+    inference_backend_is_openai,
+)
 
 class _FakeResp:
     def __init__(self, status, payload):
@@ -57,7 +61,9 @@ class _StubHTTP:
 class InferenceTestCase(unittest.TestCase):
     def setUp(self):
         inference._provider = None
+        inference._shared_openai = None
         self.addCleanup(setattr, inference, "_provider", None)
+        self.addCleanup(setattr, inference, "_shared_openai", None)
         self.http = _StubHTTP()
         self.http_patch = mock.patch.object(inference, "_urlopen", self.http)
         self.http_patch.start()
@@ -73,8 +79,8 @@ class InferenceTestCase(unittest.TestCase):
         base = {
             "INFERENCE_PROVIDER": "auto",
             "OPENAI_API_KEY": "",
-            "OPENAI_INFERENCE_MODEL": "",
             "OPENAI_BASE_URL": "",
+            "INFERENCE_MODEL": "",
         }
         base.update(overrides)
         return mock.patch.dict(os.environ, base)
@@ -160,7 +166,7 @@ class SelectionTests(InferenceTestCase):
             return _FakeResp(200, {"choices": [{"message": {"content": "pong"}}]})
 
         self.http.handler = handler
-        with self.env(OPENAI_API_KEY="sk-test-key", OPENAI_INFERENCE_MODEL="my-custom-model"):
+        with self.env(OPENAI_API_KEY="sk-test-key", INFERENCE_MODEL="my-custom-model"):
             provider = get_inference_provider()
         self.assertEqual(provider.model, "my-custom-model")
 
@@ -190,6 +196,46 @@ class SelectionTests(InferenceTestCase):
         with mock.patch.object(inference, "get_teapot_llm", return_value=None):
             with self.env():
                 self.assertIsNone(get_inference_provider())
+
+
+class ConsolidatedModelTests(InferenceTestCase):
+    """``INFERENCE_MODEL``: consolidated model, interpreted per backend."""
+
+    def test_consolidated_env_used_for_probe_model(self):
+        def handler(req):
+            body = json.loads(req.data.decode("utf-8"))
+            self.assertEqual(body["model"], "consolidated-model")
+            return _FakeResp(200, {"choices": [{"message": {"content": "pong"}}]})
+
+        self.http.handler = handler
+        with self.env(OPENAI_API_KEY="sk-test-key", INFERENCE_MODEL="consolidated-model"):
+            provider = get_inference_provider()
+        self.assertEqual(provider.model, "consolidated-model")
+
+    def test_legacy_openai_inference_model_env_is_ignored(self):
+        def handler(req):
+            body = json.loads(req.data.decode("utf-8"))
+            self.assertEqual(body["model"], "consolidated-model")
+            return _FakeResp(200, {"choices": [{"message": {"content": "pong"}}]})
+
+        self.http.handler = handler
+        with self.env(
+            OPENAI_API_KEY="sk-test-key",
+            INFERENCE_MODEL="consolidated-model",
+            OPENAI_INFERENCE_MODEL="openai-specific",
+        ):
+            provider = get_inference_provider()
+        self.assertEqual(provider.model, "consolidated-model")
+
+    def test_consolidated_falls_back_to_default(self):
+        self.http.handler = (
+            lambda req: _FakeResp(
+                200, {"choices": [{"message": {"content": "pong"}}]}
+            )
+        )
+        with self.env(OPENAI_API_KEY="sk-test-key"):
+            provider = get_inference_provider()
+        self.assertEqual(provider.model, inference.DEFAULT_OPENAI_MODEL)
 
 
 class GenerateTests(InferenceTestCase):
@@ -306,6 +352,58 @@ class GenerateTests(InferenceTestCase):
         self.assertFalse(provider.is_usable())
         self.assertIn("404", provider.last_probe_error)
         self.assertIn("does not exist", provider.last_probe_error)
+
+
+class BackendIsOpenAITests(InferenceTestCase):
+    def test_local_preference_never_probes(self):
+        with self.env(INFERENCE_PROVIDER="local", OPENAI_API_KEY="sk-test-key"):
+            self.assertFalse(inference_backend_is_openai())
+        self.assertEqual(self.http.calls, [])
+
+    def test_openai_preference_is_true_without_probe(self):
+        with self.env(INFERENCE_PROVIDER="openai", OPENAI_API_KEY="sk-test-key"):
+            self.assertTrue(inference_backend_is_openai())
+        self.assertEqual(self.http.calls, [])
+
+    def test_openai_preference_is_true_without_key(self):
+        # Forced OpenAI: the embeddings path follows the provider choice
+        # even when the key is missing; calls then fail loudly.
+        with self.env(INFERENCE_PROVIDER="openai", OPENAI_API_KEY=""):
+            self.assertTrue(inference_backend_is_openai())
+
+    def test_auto_without_key_is_false_without_probe(self):
+        with self.env(INFERENCE_PROVIDER="auto", OPENAI_API_KEY=""):
+            self.assertFalse(inference_backend_is_openai())
+        self.assertEqual(self.http.calls, [])
+
+    def test_auto_with_usable_key_is_true(self):
+        def handler(req):
+            return _FakeResp(200, {"choices": [{"message": {"content": "pong"}}]})
+
+        self.http.handler = handler
+        with self.env(INFERENCE_PROVIDER="auto", OPENAI_API_KEY="sk-test-key"):
+            self.assertTrue(inference_backend_is_openai())
+
+    def test_auto_with_unusable_key_is_false(self):
+        def handler(req):
+            raise _http_error(
+                req.full_url, 403, {"error": {"message": "Upgrade your plan"}}
+            )
+
+        self.http.handler = handler
+        with self.env(INFERENCE_PROVIDER="auto", OPENAI_API_KEY="sk-test-key"):
+            self.assertFalse(inference_backend_is_openai())
+
+    def test_probe_is_shared_with_inference_selector(self):
+        def handler(req):
+            return _FakeResp(200, {"choices": [{"message": {"content": "pong"}}]})
+
+        self.http.handler = handler
+        with self.env(INFERENCE_PROVIDER="auto", OPENAI_API_KEY="sk-test-key"):
+            self.assertIsNotNone(get_inference_provider())
+            self.assertTrue(inference_backend_is_openai())
+        # One probe total across both consumers.
+        self.assertEqual(len(self.http.calls), 1)
 
 
 class ResolveBaseUrlTests(unittest.TestCase):

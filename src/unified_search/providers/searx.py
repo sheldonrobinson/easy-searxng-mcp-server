@@ -8,10 +8,10 @@ Additionally, the following capabilities are implemented with LLM
 assistance. The inference backend is selected once per process (see
 ``common.inference``): when ``OPENAI_API_KEY`` is set and usable, LLM
 assistance runs on OpenAI Chat Completions (default model
-``gpt-6-luna``; override with ``OPENAI_INFERENCE_MODEL``); otherwise the
+``gpt-6-luna``; override with ``INFERENCE_MODEL``); otherwise the
 optional local CTranslate2 model is used (selected per profile:
-lite=jncraton/Monad-ct2-int8, pro=jncraton/Qwen3.5-0.8B-ct2-int8,
-ultra=jncraton/Qwen3.5-4B-ct2-int8; override with INFERENCE_MODEL_REPO).
+lite=jncraton/SmolLM2-135M-Instruct-ct2-int8, pro=jncraton/Qwen3.5-0.8B-ct2-int8,
+ultra=jncraton/Qwen3.5-4B-ct2-int8; override with INFERENCE_MODEL).
 Set ``INFERENCE_PROVIDER=openai|local`` to force a backend:
 
 * ``crawl``      - Fetch pages and use LLM to extract/summarize content
@@ -117,7 +117,8 @@ async def _llm_generate(prompt: str, max_tokens: int = 512) -> str:
     if llm is None:
         raise SearchError(
             "No inference backend is available. Set OPENAI_API_KEY to a key "
-            "with access to OPENAI_INFERENCE_MODEL (default gpt-6-luna), or "
+            "with access to the configured INFERENCE_MODEL "
+            "(default gpt-6-luna), or "
             "install the local LLM extras (pip install "
             "easy-searxng-mcp-server[llm]).",
             provider="searxng",

@@ -1,37 +1,54 @@
 """TeapotLLM integration for ctranslate2-based text generation.
 
-Loads the inference model (default: ``jncraton/Monad-ct2-int8``) from Hugging Face and
+Loads the inference model (default: ``jncraton/SmolLM2-135M-Instruct-ct2-int8``; override with
+the consolidated ``INFERENCE_MODEL``) from Hugging Face and
 runs inference with CTranslate2 for fast, CPU-friendly LLM assistance.
 
 Tokenizer: HF ``tokenizer.json`` shipped by the published exports
-(requires the ``tokenizers`` package).
+(requires the ``tokenizers`` package) when present; otherwise the
+ByteTokenizer export shipped as ``byte_vocab.json`` +
+``tokenizer_config.json`` (``tokenizer_class: ByteTokenizer``) is used.
+The upstream ``tokenization_byte.py`` remote-code module is never
+imported; the byte-level mapping is re-implemented in pure Python.
 
 Backend: decoder-only exports (e.g. MiniCPM5-1B) run through
 ``ctranslate2.Generator``; T5-based exports (TeapotLLM / TinyTeapot are
 fine-tuned Flan-T5 models) run through ``ctranslate2.Translator``. The
 backend is auto-detected at load time.
 
-Chat models: exports shipping a Qwen3.5-style ``chat_template`` (containing
-``<|im_start|>assistant`` and an ``enable_thinking`` conditional) in
-``tokenizer_config.json`` - e.g. the Qwen3.5 profiles - are served through
-the Qwen chat format. Prompts are
-sent as a single user turn with the non-thinking prefill
-(``<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n``) so reasoning
-traces never appear in the output; any ``<think>...</think>`` content
-that does leak through is stripped defensively before returning.
-Reasoning-capable callers can pass ``thinking=True`` to
-:meth:`TeapotLLM.generate` to get the thinking prefill instead; the
-reasoning trace is still stripped and only the final answer is returned
-(an unterminated trace yields an empty string).
-Sampling follows the Qwen3.5 cards (``sampling_topk=20``; non-thinking
-text defaults of ``temperature=1.0, top_p=1.00`` for the 0.8B export and
-``temperature=0.7, top_p=0.80`` for the 4B export). ctranslate2 has no
-``presence_penalty`` or ``min_p`` knobs, so the cards' ``presence_penalty``
-and ``min_p=0.0`` values cannot be applied (both are display-only hints;
-``min_p=0.0`` is ctranslate2's implicit default). Exports without the
-Qwen3.5 ``enable_thinking`` conditional (e.g. Monad, whose template always
-opens a ``<think>`` block but never closes it in practice) are served
-through the legacy raw-completion path with the same return contract.
+Chat models: exports shipping an ``<|im_start|>``-style ``chat_template``
+in ``tokenizer_config.json`` are served through the matching chat format.
+Two flavors are detected:
+
+- **Qwen3.5 (``enable_thinking`` conditional present)** - e.g. the Qwen3.5
+  profiles. Prompts are sent as a single user turn with the non-thinking
+  prefill (``<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n``) so
+  reasoning traces never appear in the output; any ``<think>...</think>``
+  content that does leak through is stripped defensively before returning.
+  Reasoning-capable callers can pass ``thinking=True`` to
+  :meth:`TeapotLLM.generate` to get the thinking prefill instead; the
+  reasoning trace is still stripped and only the final answer is returned
+  (an unterminated trace yields an empty string).
+  Sampling follows the Qwen3.5 cards (``sampling_topk=20``; non-thinking
+  text defaults of ``temperature=1.0, top_p=1.00`` for the 0.8B export and
+  ``temperature=0.7, top_p=0.80`` for the 4B export). ctranslate2 has no
+  ``presence_penalty`` or ``min_p`` knobs, so the cards' ``presence_penalty``
+  and ``min_p=0.0`` values cannot be applied (both are display-only hints;
+  ``min_p=0.0`` is ctranslate2's implicit default).
+- **Generic ``<|im_start|>`` (no ``enable_thinking`` conditional)** - e.g.
+  SmolLM2-Instruct exports. The prompt is wrapped as a single user turn
+  with the standard ``<|im_start|>user\\n...<|im_end|>\\n<|im_start|>assistant\\n``
+  scaffold (no thinking block). For SmolLM2 exports the upstream default
+  system message (``You are a helpful AI assistant named SmolLM, trained by
+  Hugging Face``) is prepended in a system turn, matching the upstream
+  template. Sampling follows the upstream card for the known export
+  (SmolLM2: ``temperature=0.2, top_p=0.9``); other exports fall back to
+  ``temperature=0.7, top_p=0.9``.
+
+Exports without an ``<|im_start|>assistant`` marker in the template (e.g.
+void.1, whose ``tokenizer_config.json`` ships no ``chat_template`` at all)
+are served through the legacy raw-completion path with the same return
+contract.
 
 Device: ``INFERENCE_DEVICE=auto`` (the default) picks CUDA when
 CTranslate2 reports a GPU and CPU otherwise. On machines where a GPU is
@@ -75,10 +92,12 @@ def _env(primary: str, default: str = "") -> str:
     return (os.getenv(primary) or "").strip() or default
 
 
-# Default model: jncraton/Monad-ct2-int8 (int8 quantized CTranslate2 model; the lite profile default)
-INFERENCE_MODEL_REPO = _env(
-    "INFERENCE_MODEL_REPO", "jncraton/Monad-ct2-int8"
-)
+# Import-time defaults. Kept for backwards compatibility; the effective
+# configuration is resolved at call time in ``TeapotLLM.__init__`` so values
+# exported by the profile/CLI layer (INFERENCE_MODEL_* / INFERENCE_MODEL)
+# take effect even when they are set after this module was imported.
+# Default model: jncraton/SmolLM2-135M-Instruct-ct2-int8 (int8 quantized CTranslate2 model; the lite profile default)
+DEFAULT_INFERENCE_MODEL_REPO = "jncraton/SmolLM2-135M-Instruct-ct2-int8"
 INFERENCE_MODEL_DIR = _env(
     "INFERENCE_MODEL_DIR",
     str(Path.home() / ".cache" / "easy-searxng-mcp-server" / "inference-model"),
@@ -134,6 +153,33 @@ def _chat_sampling_defaults(repo: str) -> dict:
     return {"temperature": 0.7, "top_p": 0.8}
 
 
+def _im_start_sampling_defaults(repo: str) -> dict:
+    """Card-recommended sampling for generic ``<|im_start|>`` instruct exports.
+
+    SmolLM2 (per its model card): temperature=0.2, top_p=0.9. Unknown
+    exports fall back to conservative general-purpose values
+    (temperature=0.7, top_p=0.9).
+    """
+    if "smollm2" in (repo or "").lower():
+        return {"temperature": 0.2, "top_p": 0.9}
+    return {"temperature": 0.7, "top_p": 0.9}
+
+
+def _im_start_system_prompt(repo: str):
+    """Default system prompt for exports whose template injects one.
+
+    The SmolLM2 ``chat_template`` prepends this system message whenever
+    the conversation does not start with a system turn, which is every
+    conversation this server serves (user turn only). Serving without it
+    creates a train/serve mismatch; with it, the model grounds answers
+    that it otherwise only paraphrases. Unknown exports get no system
+    message (their templates' defaults are not knowable offline).
+    """
+    if "smollm2" in (repo or "").lower():
+        return "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
+    return None
+
+
 class _HfTokenizerAdapter:
     """Minimal ``tokenizer.json`` shim with the surface :class:`TeapotLLM` uses.
 
@@ -180,6 +226,92 @@ class _HfTokenizerAdapter:
         return self._tok.decode(ids, skip_special_tokens=True)
 
 
+class _ByteTokenizerAdapter:
+    """Pure-Python adapter for the Qwen90M-style byte tokenizer.
+
+    IDs: 0..255 are the raw byte values (pieces ``<0xNN>``, uppercase
+    hex); 256 ``<pad>``, 257 ``<bos>``, 258 ``<eos>``. Every UTF-8
+    string is representable as bytes, so there is no UNK token. This
+    mirrors the upstream ``tokenization_byte.py`` shipped with the
+    export; the remote-code module is never imported.
+
+    ``byte_vocab.json`` (when present) is validated against the
+    deterministic 259-entry mapping; a mismatch fails loudly instead of
+    emitting garbage tokens. ``<pad>`` / ``<bos>`` / ``<eos>`` are
+    dropped on decode, matching the ``skip_special_tokens=True``
+    behaviour of :class:`_HfTokenizerAdapter`.
+    """
+
+    _SPECIALS = {"<pad>": 256, "<bos>": 257, "<eos>": 258}
+
+    def __init__(self, vocab_file=None):
+        self._vocab = {f"<0x{i:02X}>": i for i in range(256)}
+        self._vocab.update(self._SPECIALS)
+        if vocab_file is not None and Path(vocab_file).exists():
+            import json as _json
+
+            try:
+                with open(vocab_file, "r", encoding="utf-8") as handle:
+                    loaded = _json.load(handle)
+            except Exception as exc:
+                raise ValueError(
+                    f"TeapotLLM byte_vocab.json is not valid JSON: {exc}"
+                ) from exc
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    "TeapotLLM byte_vocab.json must be a JSON object "
+                    f"(token -> id), got {type(loaded).__name__}"
+                )
+            mismatched = [
+                piece
+                for piece, idx in self._vocab.items()
+                if loaded.get(piece) != idx
+            ]
+            if mismatched:
+                raise ValueError(
+                    "TeapotLLM byte_vocab.json does not match the expected "
+                    f"byte-level vocabulary (first mismatch: {mismatched[0]!r}); "
+                    "refusing to emit garbage tokens."
+                )
+
+    def encode(self, text, out_type=str):
+        if out_type is not str:
+            raise ValueError("only out_type=str is supported")
+        return [f"<0x{b:02X}>" for b in str(text).encode("utf-8", errors="replace")]
+
+    def decode_pieces(self, pieces):
+        out = []
+        buf = bytearray()
+
+        def flush():
+            nonlocal buf
+            if buf:
+                out.append(bytes(buf).decode("utf-8", errors="replace"))
+                buf = bytearray()
+
+        for piece in pieces:
+            if piece in self._SPECIALS:
+                # Match skip_special_tokens=True of the HF adapter.
+                continue
+            if (
+                isinstance(piece, str)
+                and len(piece) == 6
+                and piece.startswith("<0x")
+                and piece.endswith(">")
+            ):
+                try:
+                    value = int(piece[3:5], 16)
+                except ValueError:
+                    value = None
+                if value is not None and 0 <= value <= 255:
+                    buf.append(value)
+                    continue
+            flush()
+            out.append(str(piece))
+        flush()
+        return "".join(out)
+
+
 class TeapotLLM:
     """Wrapper around a CTranslate2-converted TeapotLLM model.
 
@@ -189,23 +321,38 @@ class TeapotLLM:
 
     def __init__(
         self,
-        model_repo: str = INFERENCE_MODEL_REPO,
+        model_repo: Optional[str] = None,
         model_dir: Optional[str] = None,
-        device: str = INFERENCE_DEVICE,
-        compute_type: str = INFERENCE_COMPUTE_TYPE,
+        device: Optional[str] = None,
+        compute_type: Optional[str] = None,
     ):
-        self.model_repo = model_repo
-        self.model_dir = model_dir or INFERENCE_MODEL_DIR
-        self.device = device
-        self.compute_type = compute_type
+        # Resolved at call time (not import time) so values exported by
+        # the profile/CLI layer take effect. Explicit arguments win
+        # over the consolidated environment.
+        self.model_repo = (
+            (model_repo or "").strip()
+            or _env("INFERENCE_MODEL")
+            or DEFAULT_INFERENCE_MODEL_REPO
+        )
+        self.model_dir = (
+            (model_dir or "").strip() or _env("INFERENCE_MODEL_DIR") or INFERENCE_MODEL_DIR
+        )
+        self.device = (device or "").strip() or _env("INFERENCE_DEVICE") or INFERENCE_DEVICE
+        self.compute_type = (
+            (compute_type or "").strip()
+            or _env("INFERENCE_COMPUTE_TYPE")
+            or INFERENCE_COMPUTE_TYPE
+        )
         self._model: Optional[Any] = None
         self._kind: str = "generator"
         self._tokenizer: Optional[Any] = None
         self._initialized = False
         self._init_lock = threading.Lock()
         self._model_path: Optional[Path] = None
-        # Qwen3.5-style enable_thinking chat template detected in tokenizer_config.json.
+        # <|im_start|>-style chat support detected in tokenizer_config.json;
+        # see _detect_chat_mode ("qwen35" | "im_start" | None).
         self._chat = False
+        self._chat_thinking = False
 
     def _ensure_initialized(self) -> None:
         """Download (if needed) and load the CTranslate2 model.
@@ -293,29 +440,42 @@ class TeapotLLM:
         self._model, self._kind = self._load_ct2_model(model_path)
         self._model_path = model_path
         # Tokenizers: HF ``tokenizer.json`` (the published TeapotLLM /
-        # MiniCPM exports). The model is unusable without a tokenizer,
-        # so fail loudly rather than emit garbage tokens.
+        # MiniCPM exports), or the ByteTokenizer ``byte_vocab.json`` +
+        # tokenizer_config pair (e.g. void.1). The model is unusable
+        # without a tokenizer, so fail loudly rather than emit garbage
+        # tokens.
         hf_path = model_path / "tokenizer.json"
+        byte_path = model_path / "byte_vocab.json"
         if hf_path.exists():
             self._tokenizer = _HfTokenizerAdapter(hf_path)
+        elif byte_path.exists():
+            # ByteTokenizer export (e.g. void.1): tokenize as raw UTF-8
+            # bytes; every string is representable, so there is no UNK.
+            self._tokenizer = _ByteTokenizerAdapter(byte_path)
         else:
             raise FileNotFoundError(
-                f"TeapotLLM tokenizer not found: {hf_path} does not exist. "
-                "The model repository must contain tokenizer.json."
+                f"TeapotLLM tokenizer not found: neither {hf_path} nor "
+                f"{byte_path} exists. The model repository must contain "
+                "tokenizer.json (tokenizers-backed) or byte_vocab.json "
+                "(ByteTokenizer exports)."
             )
-        self._chat = self._detect_chat_template(model_path)
+        self._chat_mode = self._detect_chat_mode(model_path)
+        self._chat = self._chat_mode is not None
+        self._chat_thinking = self._chat_mode == "qwen35"
         self._initialized = True
 
     @staticmethod
-    def _detect_chat_template(model_path: Path) -> bool:
-        """True when ``tokenizer_config.json`` ships a Qwen3.5-style chat template.
+    def _detect_chat_mode(model_path: Path):
+        """Classify the export's ``chat_template`` (or ``None`` for raw serving).
 
-        Qwen3.5 exports carry an ``enable_thinking`` conditional in the
-        template - the seam the cards document for non-thinking
-        (Instruct) mode. Template exports without it (e.g. Monad, whose
-        template always opens a ``<think>`` block the model never closes
-        in practice) are served through the legacy raw-completion path
-        instead of the chat path.
+        Detection looks at ``tokenizer_config.json``:
+
+        - ``"<|im_start|>assistant"`` + an ``enable_thinking`` conditional
+          -> ``"qwen35"`` (Reasoning-capable Qwen3.5 chat serving).
+        - ``"<|im_start|>assistant"`` without the conditional
+          -> ``"im_start"`` (generic SmolLM2-style instruct chat serving).
+        - anything else (including a missing ``chat_template``)
+          -> ``None`` (legacy raw-completion path).
         """
         config_path = model_path / "tokenizer_config.json"
         try:
@@ -324,15 +484,22 @@ class TeapotLLM:
             with open(config_path, "r", encoding="utf-8") as handle:
                 config = _json.load(handle)
         except Exception:  # pylint: disable=broad-except
-            return False
+            return None
         if not isinstance(config, dict):
-            return False
+            return None
         template = config.get("chat_template")
-        return (
-            isinstance(template, str)
-            and "<|im_start|>assistant" in template
-            and "enable_thinking" in template
-        )
+        if not isinstance(template, str):
+            return None
+        if "<|im_start|>assistant" not in template:
+            return None
+        if "enable_thinking" in template:
+            return "qwen35"
+        return "im_start"
+
+    @staticmethod
+    def _detect_chat_template(model_path: Path) -> bool:
+        """True when ``tokenizer_config.json`` ships a usable chat template."""
+        return TeapotLLM._detect_chat_mode(model_path) is not None
 
     @staticmethod
     def _wrap_chat(prompt: str, thinking: bool = False) -> str:
@@ -350,6 +517,28 @@ class TeapotLLM:
         )
         return out + ("<think>\n" if thinking else "<think>\n\n</think>\n\n")
 
+    @staticmethod
+    def _wrap_chat_im_start(prompt: str, system_prompt: Optional[str] = None) -> str:
+        """Render ``prompt`` as a generic ``<|im_start|>`` instruct chat turn.
+
+        Matches the scaffold used by SmolLM2-style instruct models: a
+        single user turn followed by the assistant generation marker.
+        ``system_prompt`` (when set, e.g. the SmolLM2 default) is placed
+        in a system turn before the user turn, matching what the
+        upstream template produces for a conversation with no system
+        message. No thinking block is added - the model sees exactly
+        what it is trained on.
+        """
+        out = ""
+        if system_prompt:
+            out += f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
+        out += (
+            "<|im_start|>user\n"
+            + prompt.strip()
+            + "<|im_end|>\n<|im_start|>assistant\n"
+        )
+        return out
+
     def generate(
         self,
         prompt: str,
@@ -366,17 +555,32 @@ class TeapotLLM:
         prefill). Sampling defaults follow the Qwen3.5 cards (top_k=20);
         reasoning traces are stripped from the returned text, and an
         unterminated reasoning trace yields an empty string.
+
+        When the export ships a generic ``<|im_start|>`` instruct chat
+        template (no ``enable_thinking`` conditional), the prompt is
+        wrapped as a single user turn with the standard scaffold; sampling
+        follows the upstream card for the known export (SmolLM2:
+        ``temperature=0.2, top_p=0.9``).
         """
         self._ensure_initialized()
         assert self._model is not None
         assert self._tokenizer is not None
 
         if self._chat:
-            if temperature is None or top_p is None:
-                defaults = _chat_sampling_defaults(self.model_repo)
-                temperature = defaults["temperature"] if temperature is None else temperature
-                top_p = defaults["top_p"] if top_p is None else top_p
-            encode_text = self._wrap_chat(prompt, thinking=thinking)
+            if self._chat_thinking:
+                if temperature is None or top_p is None:
+                    defaults = _chat_sampling_defaults(self.model_repo)
+                    temperature = defaults["temperature"] if temperature is None else temperature
+                    top_p = defaults["top_p"] if top_p is None else top_p
+                encode_text = self._wrap_chat(prompt, thinking=thinking)
+            else:
+                if temperature is None or top_p is None:
+                    defaults = _im_start_sampling_defaults(self.model_repo)
+                    temperature = defaults["temperature"] if temperature is None else temperature
+                    top_p = defaults["top_p"] if top_p is None else top_p
+                encode_text = self._wrap_chat_im_start(
+                    prompt, system_prompt=_im_start_system_prompt(self.model_repo)
+                )
         else:
             temperature = 0.7 if temperature is None else temperature
             top_p = 0.9 if top_p is None else top_p
@@ -385,7 +589,7 @@ class TeapotLLM:
         # Tokenize (CTranslate2 expects string pieces, not ids)
         tokens = self._tokenizer.encode(encode_text, out_type=str)
 
-        extra: dict = {"sampling_topk": 20} if self._chat else {}
+        extra: dict = {"sampling_topk": 20} if self._chat_thinking else {}
         if getattr(self, "_kind", "generator") == "translator":
             results = self._model.translate_batch(
                 [tokens],
@@ -412,7 +616,7 @@ class TeapotLLM:
 
         return _strip_reasoning(
             self._tokenizer.decode_pieces(result_tokens),
-            thinking=thinking and self._chat,
+            thinking=thinking and self._chat_thinking,
         )
 
 

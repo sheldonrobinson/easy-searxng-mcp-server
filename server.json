@@ -29,17 +29,17 @@
         },
         {
           "name": "EMBEDDINGS_URL",
-          "description": "Optional OpenAI-compatible embeddings endpoint used for reranking. A full /embeddings URL is used as-is (e.g. https://api.jina.ai/v1/embeddings), otherwise the client appends it; 'openai' resolves to {OPENAI_BASE_URL}/embeddings",
+          "description": "Optional OpenAI-compatible embeddings endpoint used for reranking. A full /embeddings URL is used as-is (e.g. https://api.jina.ai/v1/embeddings), otherwise the client appends it; 'openai' resolves to {OPENAI_BASE_URL}/embeddings. When unset: defaults to the OpenAI-compatible endpoint derived from OPENAI_BASE_URL (or the default OpenAI API) if the inference provider is OpenAI, else local CTranslate2. Bearer: an explicitly configured full-URL endpoint requires JINA_API_KEY (the OpenAI key is never sent to it); the openai alias and the built-in default use JINA_API_KEY when set (a separate token for embeddings), else OPENAI_API_KEY",
           "isRequired": false
         },
         {
           "name": "JINA_API_KEY",
-          "description": "Optional Bearer token for the embeddings endpoint; preferred over OPENAI_API_KEY when set (e.g. for the Jina endpoint)",
+          "description": "Optional Bearer token for an explicitly configured full-URL embeddings endpoint, e.g. the Jina endpoint (required there; the OpenAI key is never sent to it). Also used for the openai alias and the built-in default when set (a separate token for embeddings)",
           "isRequired": false
         },
         {
           "name": "OPENAI_API_KEY",
-          "description": "Optional Bearer token for OpenAI-compatible embeddings (fallback when JINA_API_KEY is unset) and, when usable, the OpenAI inference provider (default model gpt-6-luna) for LLM-assisted features",
+          "description": "Optional Bearer token for the OpenAI inference provider and for OpenAI-compatible embeddings (the openai alias and the built-in default) when JINA_API_KEY is unset; when usable, also enables the OpenAI inference provider (default model gpt-6-luna) for LLM-assisted features",
           "isRequired": false
         },
         {
@@ -50,6 +50,46 @@
         {
           "name": "OPENAI_USER_AGENT",
           "description": "Optional User-Agent header for the OpenAI-compatible endpoint (default: a current Chrome UA; some gateways/WAFs ban default library signatures)",
+          "isRequired": false
+        },
+        {
+          "name": "INFERENCE_MODEL",
+          "description": "Optional consolidated inference model: OpenAI model id for the OpenAI provider, Hugging Face repo slug for the local CTranslate2 model (env defaults: gpt-6-luna / jncraton/SmolLM2-135M-Instruct-ct2-int8). Interpreted per active backend; legacy OPENAI_INFERENCE_MODEL is no longer read, set INFERENCE_MODEL",
+          "isRequired": false
+        },
+        {
+          "name": "ASR_PROVIDER",
+          "description": "Optional speech-to-text backend (default: unset, which keeps the classic profile/environment resolution with sherpa-onnx). Cloud providers upload the file instead of running a local model: 'openai' (OPENAI_API_KEY; gpt-transcribe), 'elevenlabs' (ELEVENLABS_API_KEY; scribe_v2), 'rewind' (REWIND_API_KEY; no model), 'openrouter' (OPENROUTER_API_KEY; fish-audio/transcribe-2-pro:free). 'lite'/'pro'/'ultra' force the sherpa-onnx ASR preset of that profile; 'local' is an alias for the 'pro' preset. Speaker diarization is local-only; the cloud path logs a warning and continues without speaker labels. Local backends need no API keys",
+          "isRequired": false
+        },
+        {
+          "name": "ASR_MODEL",
+          "description": "Optional model for speech-to-text (env: ASR_MODEL). For cloud providers: the model id; blank keeps the provider default (gpt-transcribe / scribe_v2 / fish-audio/transcribe-2-pro:free; rewind takes no model). For local backends (ASR_PROVIDER=local|lite|pro|ultra): a Hugging Face repo slug (default csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03); legacy SHERPA_ASR_MODEL_REPO is no longer read",
+          "isRequired": false
+        },
+        {
+          "name": "STT_TRANSCRIBE_URL",
+          "description": "Optional endpoint override for cloud STT; used as-is with the provider's credential. 'openai' with a custom URL requires STT_API_KEY (the OpenAI key is never sent to a custom endpoint); 'openai' alone aliases the default transcription endpoint. Also, when STT_API_KEY is set, it is used for the default/openai-alias endpoint (a separate token for transcription). Defaults: openai {OPENAI_BASE_URL}/audio/transcriptions, elevenlabs https://api.elevenlabs.io/v1/speech-to-text, rewind https://api.rewind.ai/v1/stt/, openrouter https://openrouter.ai/api/v1/audio/transcriptions",
+          "isRequired": false
+        },
+        {
+          "name": "STT_API_KEY",
+          "description": "Optional cross-cutting override for the cloud STT credential. 'openai': required when STT_TRANSCRIBE_URL is set to a custom endpoint (the OpenAI key is never sent there); used for the default/openai-alias endpoint when set (a separate token for transcription), else OPENAI_API_KEY. 'elevenlabs' / 'rewind' / 'openrouter': used when set, else the provider's own key. Sent only to the configured STT endpoint, never to the OpenAI chat endpoint. Local backends need no key",
+          "isRequired": false
+        },
+        {
+          "name": "ELEVENLABS_API_KEY",
+          "description": "Optional xi-api-key header value for ASR_PROVIDER=elevenlabs. Never used for any other provider",
+          "isRequired": false
+        },
+        {
+          "name": "REWIND_API_KEY",
+          "description": "Optional Bearer token for ASR_PROVIDER=rewind. Never used for any other provider",
+          "isRequired": false
+        },
+        {
+          "name": "OPENROUTER_API_KEY",
+          "description": "Optional Bearer token for ASR_PROVIDER=openrouter. Never used for any other provider",
           "isRequired": false
         }
       ]

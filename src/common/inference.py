@@ -16,7 +16,11 @@ Environment variables:
 
 - ``OPENAI_API_KEY``: Bearer token. When set and usable, LLM-assisted
   capabilities (crawl, map, research, highlights, legal) use OpenAI.
-- ``OPENAI_INFERENCE_MODEL``: OpenAI model name (default ``gpt-6-luna``).
+- ``INFERENCE_MODEL``: Model setting, interpreted per backend: the
+  OpenAI model id for the OpenAI provider, or the Hugging Face repo
+  slug for the local CTranslate2 model. Also used for the one-time
+  probe in ``auto`` mode. Defaults: ``gpt-6-luna`` (OpenAI),
+  ``jncraton/SmolLM2-135M-Instruct-ct2-int8`` (local).
 - ``OPENAI_BASE_URL``: OpenAI API base URL (default
   ``https://api.openai.com/v1``); useful for OpenAI-compatible gateways.
   Shared with the embeddings path: ``EMBEDDINGS_URL=openai`` resolves to
@@ -29,6 +33,10 @@ Environment variables:
   bot-filtering WAF that bans the default ``Python-urllib`` UA
   (Cloudflare error 1010); set this to override.
 - ``INFERENCE_PROVIDER``: ``auto`` | ``openai`` | ``local``.
+  When ``EMBEDDINGS_URL`` is unset and the effective inference backend is
+  OpenAI, remote reranking embeddings also default to the OpenAI-compatible
+  endpoint (``{OPENAI_BASE_URL}/embeddings`` with ``OPENAI_API_KEY``)
+  instead of the local CTranslate2 model.
 
 "Usable" means the one-time probe succeeds: a minimal chat
 completion (``max_completion_tokens=1``) returns without error. This
@@ -147,8 +155,10 @@ class OpenAIInference:
         self.api_key = (
             (api_key if api_key is not None else os.getenv("OPENAI_API_KEY", "")) or ""
         ).strip()
+        # INFERENCE_MODEL (env) wins over the built-in default; an
+        # explicit ``model`` argument wins over both.
         self.model = (
-            (model or _env("OPENAI_INFERENCE_MODEL", DEFAULT_OPENAI_MODEL)).strip()
+            (model or _env("INFERENCE_MODEL") or DEFAULT_OPENAI_MODEL).strip()
             or DEFAULT_OPENAI_MODEL
         )
         self.base_url = (
@@ -255,6 +265,47 @@ class OpenAIInference:
 
 _provider: Any = None  # unresolved sentinel: None | False (unavailable) | provider
 _provider_lock = threading.Lock()
+_shared_openai: Optional[OpenAIInference] = None
+
+
+def _shared_openai_probe() -> OpenAIInference:
+    """Return the process-wide ``OpenAIInference`` used for the probe.
+
+    Sharing one instance across the inference selector and the embeddings
+    default ensures the one-token probe is sent at most once per process.
+    No locking: assignment of a fresh instance is atomic enough (worst case
+    two instances probe instead of one) and must not be taken while
+    ``_provider_lock`` is held.
+    """
+    global _shared_openai
+    if _shared_openai is None:
+        _shared_openai = OpenAIInference()
+    return _shared_openai
+
+
+def inference_backend_is_openai() -> bool:
+    """Return True when OpenAI serves the effective inference backend.
+
+    Cheaper than :func:`get_inference_provider` in one way: the local
+    CTranslate2 model is never constructed to answer this question.
+
+    - ``INFERENCE_PROVIDER=local`` -> ``False`` (no probe).
+    - ``INFERENCE_PROVIDER=openai`` -> ``True`` (forced; calls may still fail
+      loudly at request time).
+    - ``auto`` / unset -> the shared one-token probe decides; ``False`` when
+      no key is set or the probe fails.
+    """
+    pref = _env("INFERENCE_PROVIDER", "auto").lower()
+    if pref == "local":
+        return False
+    if pref == "openai":
+        return True
+    if not _env("OPENAI_API_KEY"):
+        return False
+    try:
+        return _shared_openai_probe().is_usable()
+    except Exception:  # pylint: disable=broad-except
+        return False
 
 
 def _local_provider():
@@ -291,7 +342,7 @@ def _select_provider():
                 file=sys.stderr,
             )
             return _local_provider()
-        provider = OpenAIInference()
+        provider = _shared_openai_probe()
         if provider.is_usable():
             print(
                 f"[inference] Using OpenAI inference provider "
@@ -309,7 +360,7 @@ def _select_provider():
 
     # auto: OpenAI when usable, else local.
     if key:
-        provider = OpenAIInference()
+        provider = _shared_openai_probe()
         if provider.is_usable():
             print(
                 f"[inference] OPENAI_API_KEY is valid; using OpenAI inference "
@@ -346,6 +397,7 @@ def get_inference_provider():
 
 
 def _reset_inference_provider_for_tests() -> None:  # pragma: no cover
-    global _provider
+    global _provider, _shared_openai
     with _provider_lock:
         _provider = None
+    _shared_openai = None

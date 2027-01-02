@@ -27,7 +27,11 @@ import yaml
 from bs4 import BeautifulSoup
 
 from common.onnx_metadata import ensure_sherpa_embedding_metadata
-from common.inference import resolve_openai_base_url, resolve_openai_user_agent
+from common.inference import (
+    inference_backend_is_openai,
+    resolve_openai_base_url,
+    resolve_openai_user_agent,
+)
 
 try:
     import trafilatura
@@ -45,9 +49,10 @@ except ImportError:
 # that importing this module never pulls in the onnxruntime stack at module
 # load time. The transcriber runs a sherpa-onnx int8 ONNX ASR model; the
 # default follows the lite profile (csukuangfj2/sherpa-onnx-x-asr-zipformer-
-# transducer-zh-en-punct-int8-2026-06-03, ~176MB). Override with
-# SHERPA_ASR_MODEL_REPO or the active profile.
-SHERPA_ASR_MODEL_REPO = (
+# transducer-zh-en-punct-int8-2026-06-03, ~176MB). Override with the
+# ASR_MODEL environment variable (a Hugging Face repo slug for the local
+# backends; a model id for the cloud STT providers) or the active profile.
+DEFAULT_ASR_MODEL_REPO = (
     "csukuangfj2/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
 )
 
@@ -79,9 +84,13 @@ def _env_or_default(env_name, default):
     return value or default
 
 
-def _asr_model_repo():
-    """Speech transcription model repo (SHERPA_ASR_MODEL_REPO)."""
-    return _env_or_default("SHERPA_ASR_MODEL_REPO", SHERPA_ASR_MODEL_REPO)
+def _asr_model():
+    """Speech transcription model for the local backends (env ``ASR_MODEL``).
+
+    Interpreted as a Hugging Face repo slug. The cloud STT providers
+    interpret the same variable as a model id (see ``common.cloud_stt``).
+    """
+    return _env_or_default("ASR_MODEL", DEFAULT_ASR_MODEL_REPO)
 
 
 # ASR model kinds understood by the sherpa-onnx backends.
@@ -119,7 +128,7 @@ def _asr_model_type():
                 f"Expected one of: {', '.join(ASR_MODEL_TYPES)}."
             )
         return explicit
-    repo = (_asr_model_repo() or "").strip().lower()
+    repo = (_asr_model() or "").strip().lower()
     if "cohere" in repo:
         return "cohere_transcribe"
     if "x-asr" in repo or "x_asr" in repo:
@@ -183,6 +192,28 @@ def _sherpa_available() -> bool:
     except (ImportError, ValueError):
         return False
 
+
+def _asr_available() -> bool:
+    """True when some speech backend can serve transcription right now.
+
+    Cloud providers (``ASR_PROVIDER=openai|elevenlabs|rewind|openrouter``)
+    need no local packages; the local sherpa-onnx backends
+    (``local|lite|pro|ultra``) are probed cheaply.
+    """
+    try:
+        from common import cloud_stt
+    except ImportError:
+        return _sherpa_available()
+    try:
+        provider = cloud_stt.asr_provider()
+    except RuntimeError:
+        # Unknown ASR_PROVIDER: claim available so the configuration error
+        # surfaces through the normal (loud) transcription path.
+        return True
+    if cloud_stt.is_local_provider(provider):
+        return _sherpa_available()
+    return True
+
 try:
     from youtube_transcript_api import YouTubeTranscriptApi
 except ImportError:
@@ -241,12 +272,20 @@ def _get_embedding_settings(cfg: SearXAdapterConfig) -> Dict[str, Any]:
 
     Endpoint precedence: the config value (CLI ``--embeddings-url``), then
     ``EMBEDDINGS_URL`` (including the ``openai`` alias; a full URL is
-    used as-is). The remote bearer token is resolved in ``_VectorRAG``
-    (``JINA_API_KEY`` preferred, ``OPENAI_API_KEY`` fallback).
+    used as-is) > the OpenAI-compatible endpoint derived from
+    ``OPENAI_BASE_URL`` when no endpoint is configured and the effective
+    inference backend is OpenAI. The remote bearer token is resolved in
+    ``_VectorRAG`` (an explicitly configured custom endpoint requires
+    ``JINA_API_KEY``; the built-in default or ``openai`` alias uses
+    ``JINA_API_KEY`` when set, else ``OPENAI_API_KEY``).
     """
     embeddings_url = cfg.embeddings_url or os.getenv("EMBEDDINGS_URL")
     embeddings_model = cfg.embeddings_model or os.getenv("EMBEDDINGS_MODEL")
-    if not embeddings_url and not embeddings_model:
+    if (
+        not embeddings_url
+        and not embeddings_model
+        and not inference_backend_is_openai()
+    ):
         embeddings_model = DEFAULT_LOCAL_EMBEDDINGS_MODEL
 
     return {
@@ -409,11 +448,11 @@ class _SherpaOnnxASR:
         self._model_kind = None
         # Model selection: env/CLI-configurable repo; a local
         # directory override wins over the repo-derived cache dir.
-        self._model_repo = _asr_model_repo()
+        self._model_repo = _asr_model()
         configured_dir = os.getenv("SHERPA_ASR_MODEL_DIR")
         if configured_dir:
             self._model_dir = configured_dir
-        elif os.getenv("SHERPA_ASR_MODEL_REPO"):
+        elif (os.getenv("ASR_MODEL") or "").strip():
             self._model_dir = self._bundled_dir_for_repo(self._model_repo)
         else:
             self._model_dir = self.BUNDLED_MODEL_DIR
@@ -542,7 +581,7 @@ class _SherpaOnnxASR:
         the ``huggingface-hub`` package is unavailable.
         """
         kind = model_type or _asr_model_type()
-        repo_id = _asr_model_repo()
+        repo_id = _asr_model()
         try:
             from huggingface_hub import snapshot_download
         except ImportError as exc:
@@ -1322,6 +1361,105 @@ class _SherpaOnnxASR:
             return f"[Audio/Video transcription failed: {exc}]"
 
 
+class _CloudASR:
+    """Cloud speech-to-text transcription (``ASR_PROVIDER``).
+
+    Providers: ``openai`` (default endpoint derived from
+    ``OPENAI_BASE_URL``), ``elevenlabs``, ``rewind``, ``openrouter``.
+    Selected with ``ASR_PROVIDER`` (default ``local`` = sherpa-onnx).
+    ``ASR_MODEL`` overrides the provider's default model;
+    ``STT_TRANSCRIBE_URL`` overrides the endpoint; ``STT_API_KEY``
+    overrides the credential (else the provider's own key:
+    ``OPENAI_API_KEY`` / ``ELEVENLABS_API_KEY`` / ``REWIND_API_KEY`` /
+    ``OPENROUTER_API_KEY``).
+
+    No diarization: speaker labels are local-backend only. Video files are
+    first reduced to audio with the same extraction helpers the local path
+    uses. Audio containers are uploaded as-is (no ffmpeg resampling).
+    """
+
+    def __init__(self, provider: str = ""):
+        self.provider = (
+            (provider or os.getenv("ASR_PROVIDER") or "").strip().lower()
+        )
+
+    @staticmethod
+    def _truthy(value) -> bool:
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+    def transcribe(self, file_stream, **kwargs):
+        """Upload the audio/video stream to the configured cloud STT."""
+        import io as _io
+        import sys as _sys
+
+        provider = self.provider or "local"
+        mimetype = (kwargs.get("mimetype") or "").lower()
+        extension = (kwargs.get("extension") or "").lower()
+        video_path = kwargs.get("video_path")
+        language = kwargs.get("language")
+        diarize = kwargs.get("diarize")
+        if diarize is None:
+            diarize = self._truthy(os.getenv("SHERPA_ASR_DIARIZE"))
+        diarize = self._truthy(diarize) if not isinstance(diarize, bool) else diarize
+        if diarize:
+            print(
+                f"[asr] ASR_PROVIDER={provider!r} does not support speaker "
+                "diarization; continuing without speaker labels. Use the "
+                "local sherpa-onnx backend (SHERPA_ASR_DIARIZE=1) for "
+                "diarization.",
+                file=_sys.stderr,
+            )
+
+        is_video = (
+            video_path is not None
+            or mimetype.startswith("video/")
+            or extension in {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+        )
+
+        from common import cloud_stt
+
+        if is_video:
+            audio_path = _SherpaOnnxASR()._extract_audio_from_video(file_stream, **kwargs)
+            prefix = "Video"
+            try:
+                with open(audio_path, "rb") as handle:
+                    data = handle.read()
+            finally:
+                if os.path.exists(audio_path):
+                    os.unlink(audio_path)
+            filename = "audio.wav"
+        else:
+            if isinstance(file_stream, _io.BytesIO):
+                data = file_stream.getvalue()
+            else:
+                file_stream.seek(0)
+                data = file_stream.read()
+            prefix = "Audio"
+            suffix = extension or ".wav"
+            if suffix and not suffix.startswith("."):
+                suffix = "." + suffix
+            filename = f"audio{suffix or '.wav'}"
+
+        text = cloud_stt.transcribe_audio_bytes(
+            data, filename=filename, language=language
+        )
+        return f"### {prefix} Transcript:\n{text}"
+
+
+def _get_asr():
+    """Select the configured speech backend: local sherpa-onnx backends
+    (``local|lite|pro|ultra``) or cloud STT (``openai|elevenlabs|rewind|
+    openrouter``)."""
+    try:
+        from common import cloud_stt
+    except ImportError:
+        return _SherpaOnnxASR()
+    provider = cloud_stt.asr_provider()
+    if cloud_stt.is_local_provider(provider):
+        return _SherpaOnnxASR()
+    return _CloudASR(provider)
+
+
 class _YouTubeTranscript:
     """Retrieve YouTube video transcripts using youtube-transcript-api.
 
@@ -1403,7 +1541,7 @@ class _YouTubeTranscript:
         # Fallback: download audio with yt-dlp and transcribe with ASR.
         # The availability probe only locates the package without
         # importing its heavy runtime.
-        if yt_dlp is not None and _sherpa_available():
+        if yt_dlp is not None and _asr_available():
             try:
                 return self._transcribe_via_yt_dlp(url, language)
             except Exception as exc:  # pylint: disable=broad-except
@@ -1453,7 +1591,7 @@ class _YouTubeTranscript:
                 audio_path = files[0] if files else expected_path
 
             extension = os.path.splitext(audio_path)[1] or ".wav"
-            asr = _SherpaOnnxASR()
+            asr = _get_asr()
             with open(audio_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
@@ -1522,7 +1660,7 @@ class _DailymotionTranscript:
         video_title = self._fetch_title(video_id)
 
         # Fallback: download audio/video with dailymotionx and transcribe with ASR
-        if dailymotionx is not None and _sherpa_available():
+        if dailymotionx is not None and _asr_available():
             try:
                 text = self._transcribe_via_dailymotionx(url, language)
                 if video_title:
@@ -1575,7 +1713,7 @@ class _DailymotionTranscript:
             # ASR model.
             extension = os.path.splitext(str(video_path))[1] or ".mp4"
             mimetype = "video/mp4" if extension == ".mp4" else ""
-            asr = _SherpaOnnxASR()
+            asr = _get_asr()
             with open(video_path, "rb") as f:
                 audio_stream = io.BytesIO(f.read())
             return asr.transcribe(
@@ -1594,8 +1732,13 @@ class _VectorRAG:
     Remote endpoint selection: CLI/config ``--embeddings-url`` > env
     ``EMBEDDINGS_URL`` (``openai`` resolves to
     ``{OPENAI_BASE_URL}/embeddings``; a full URL such as the Jina endpoint
-    ``https://api.jina.ai/v1/embeddings`` is used as-is). The bearer token is ``JINA_API_KEY``
-    when set, else ``OPENAI_API_KEY``.
+    ``https://api.jina.ai/v1/embeddings`` is used as-is) > the
+    OpenAI-compatible endpoint derived from ``OPENAI_BASE_URL`` when no
+    endpoint is configured and the effective inference backend is OpenAI.
+    The bearer token follows the endpoint: an explicitly configured
+    custom endpoint requires ``JINA_API_KEY`` (``OPENAI_API_KEY`` is
+    never sent to it); the built-in default (or the ``openai`` alias)
+    uses ``JINA_API_KEY`` when set, else ``OPENAI_API_KEY``.
     """
 
     def __init__(
@@ -1607,6 +1750,13 @@ class _VectorRAG:
         pooling: str = "auto",
     ):
         url = (embeddings_url or "").strip()
+        # No endpoint configured anywhere: default to the OpenAI-compatible
+        # endpoint when OpenAI serves the effective inference backend. The
+        # local CTranslate2 model stays the default otherwise.
+        openai_endpoint = url.lower() == "openai"
+        if not url and inference_backend_is_openai():
+            url = "openai"
+            openai_endpoint = True
         if url.lower() == "openai":
             # Shared with the OpenAI inference provider: one base URL
             # (OPENAI_BASE_URL) and one key (OPENAI_API_KEY).
@@ -1621,13 +1771,32 @@ class _VectorRAG:
             "" if self._embeddings_url else DEFAULT_LOCAL_EMBEDDINGS_MODEL
         )
         self._dim = dim
-        # Prefer the Jina bearer token; fall back to the OpenAI key so the
-        # OpenAI-compatible path keeps working without extra configuration.
-        self._api_key = (
-            (os.getenv("JINA_API_KEY") or os.getenv("OPENAI_API_KEY", ""))
-            if api_key is None
-            else api_key
-        )
+        # The bearer token follows the endpoint, mirroring the
+        # transcription key matrix: an explicitly configured custom
+        # endpoint (a full URL, not the 'openai' alias) requires
+        # JINA_API_KEY - OPENAI_API_KEY is never sent to it; the
+        # built-in default (or the 'openai' alias) uses JINA_API_KEY
+        # when set (a separate token for embeddings) and
+        # OPENAI_API_KEY otherwise. Do not leak api keys.
+        if api_key is None:
+            if url and not openai_endpoint:
+                jina = os.getenv("JINA_API_KEY")
+                if not jina:
+                    raise RuntimeError(
+                        "EMBEDDINGS_URL is set to an explicit endpoint "
+                        f"({url}) but JINA_API_KEY is not set. Set "
+                        "JINA_API_KEY to the bearer token for that "
+                        "endpoint (the OpenAI key is never sent to a "
+                        "custom endpoint), or unset EMBEDDINGS_URL to "
+                        "use the default OpenAI-compatible endpoint."
+                    )
+                self._api_key = jina
+            else:
+                self._api_key = os.getenv("JINA_API_KEY") or os.getenv(
+                    "OPENAI_API_KEY", ""
+                )
+        else:
+            self._api_key = api_key
         self._pooling = (pooling or "auto").lower()
         if self._pooling not in {"auto", "mean", "cls"}:
             raise ValueError("Embedding pooling must be 'auto', 'mean', or 'cls'")
@@ -1811,9 +1980,13 @@ class _VectorRAG:
         """Call an OpenAI-compatible embeddings endpoint.
 
         Endpoint resolution lives in ``_get_embedding_settings`` (CLI flag,
-        then env ``EMBEDDINGS_URL`` (with the ``openai`` alias); the bearer
-        token resolves to ``JINA_API_KEY`` when set, else
-        ``OPENAI_API_KEY``. Jina's ``/v1/embeddings`` API is
+        then env ``EMBEDDINGS_URL`` with the ``openai`` alias, else the
+        OpenAI-compatible endpoint derived from ``OPENAI_BASE_URL`` when the
+        effective inference backend is OpenAI). The bearer token follows the
+        endpoint: an explicitly configured custom endpoint requires
+        ``JINA_API_KEY`` (``OPENAI_API_KEY`` is never sent to it); the
+        built-in default (or the ``openai`` alias) uses ``JINA_API_KEY``
+        when set, else ``OPENAI_API_KEY``. Jina's ``/v1/embeddings`` API is
         OpenAI-compatible, so no Jina-specific request shape is required.
         """
         headers = {
@@ -2002,7 +2175,7 @@ class SearXAdapter:
             media_type.startswith("audio/") or media_type.startswith("video/")
         ):
             try:
-                asr = _SherpaOnnxASR()
+                asr = _get_asr()
                 fake_si = type(
                     "SI",
                     (),
@@ -2162,8 +2335,11 @@ class SearXAdapter:
             content_length: Maximum content length per result.
             timeout: HTTP timeout for scraping.
             user_agent: User agent string for scraping.
-            embeddings_url: OpenAI-compatible endpoint. Without a URL, smart
-                mode uses a local pre-converted CTranslate2 model.
+            embeddings_url: OpenAI-compatible endpoint. Without a URL, the
+                built-in default is used: the OpenAI-compatible endpoint
+                derived from OPENAI_BASE_URL when the effective inference
+                backend is OpenAI, else a local pre-converted CTranslate2
+                model.
             embeddings_model: Remote model name or local Hugging Face slug.
             embeddings_dim: Expected/requested embedding dimension (default: 384).
             rerank_top_k: Number of top results to return after reranking.
