@@ -3,7 +3,7 @@
   "name": "io.github.sheldonrobinson/easy-searxng-mcp-server",
   "title": "Easy SearXNG MCP Server",
   "description": "Search the web through SearXNG with optional reranking and document processing.",
-  "version": "2027.1.2.0",
+  "version": "2027.1.2.1",
   "websiteUrl": "https://github.com/sheldonrobinson/easy-searxng-mcp-server#readme",
   "repository": {
     "url": "https://github.com/sheldonrobinson/easy-searxng-mcp-server",
@@ -15,7 +15,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "easy-searxng-mcp-server",
-      "version": "2027.1.2.0",
+      "version": "2027.1.2.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
