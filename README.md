@@ -214,60 +214,34 @@ SearXNG instance for you:
 2. **Remote selection from https://searx.space/.** The public instance registry
 
    (`searx.space/data/instances.json`, cached for one hour) is filtered and
-
    ranked, and candidates are probed in rank order until one conforms:
 
-
-
    - **Accessible.** A fast `GET /healthz` pre-check rules out dead hosts, then
-
      a real `search?q=...` probe (JSON first, HTML `theme=simple` fallback)
-
      must return actual results.
-
    - **Conforming to the passed options.** Anubis-protected instances are only
-
      eligible when `--enable-bypass` is passed; instances gated by other
-
      captchas (quick-check, Portico) are never eligible.
-
    - **Same region.** Your region is resolved from system settings first — on
-
      Windows the `DeviceRegion` GeoID under
-
      `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel` (converted
-
      to an ISO-3166 country code with `GetGeoInfoW`), elsewhere your timezone —
-
      with a public IP geolocation service only as a fallback. Instance
-
      countries come from their registry IPs.
-
    - **Best quality, then closest.** Remaining candidates are ranked by the
-
      registry quality grade (`http.grade`), then measured TCP-connect latency,
-
      then the registry's median search timing and score.
 
 
 
 Selection runs in the background after the MCP transport starts, so the
-
 handshake completes immediately instead of waiting on registry fetches and
-
 instance probing. Early searches wait for the selection to finish; if no
-
 instance conforms (for example, every same-region host requires Anubis
-
 bypass but `--enable-bypass` was not passed), the first search fails with an
-
 error explaining the conformance options.
 
-
-
 Example:
-
-
 
 ```
 
@@ -279,13 +253,8 @@ easy-searxng-mcp-server --searxng-url auto --enable-bypass
 
 ### VectorRAG (Optional)
 
-
-
 Pass `--smart` to rerank search results by semantic similarity using zvec.
-
 Install the `embeddings` extra (or the `all` extra for every optional feature):
-
-
 
 ```bash
 
@@ -293,48 +262,26 @@ uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embed
 
 ```
 
-
-
 Without `EMBEDDINGS_URL`, the embeddings backend depends on the inference
-
 provider: when the effective inference backend is OpenAI, the
-
 OpenAI-compatible endpoint derived from `OPENAI_BASE_URL` (or the default
-
 OpenAI API) is used with `OPENAI_API_KEY`; otherwise smart mode uses a
-
 local CTranslate2 encoder. The
-
 default is `keisuke-miyako/all-MiniLM-L12-v2-ct2-int8`; override it with a
-
 Hugging Face slug for any compatible, pre-converted encoder repository that
-
 includes its tokenizer files. The model is downloaded into the Hugging Face
-
 cache on first use, so initial use requires network access unless it is already
-
 cached. Runtime model conversion and PyTorch are not required.
-
-
 
 Examples of compatible 384-dimensional models include:
 
-
-
 - `keisuke-miyako/all-MiniLM-L12-v2-ct2-int8` (mean pooling)
-
 - `jncraton/bge-small-en-ct2-int8` (CLS pooling)
-
 - `jncraton/granite-embedding-107m-multilingual-ct2-int8` (CLS pooling)
 
-
-
 `EMBEDDINGS_POOLING=auto` recognizes those families. Set it to `mean` or `cls`
-
 for another model when needed. Local vectors are L2-normalized. A local model's
-
 actual output size must match `EMBEDDINGS_DIM` (384 by default).
-
 
 
 | Env Var | Default | Description |
@@ -347,11 +294,7 @@ actual output size must match `EMBEDDINGS_DIM` (384 by default).
 | `OPENAI_API_KEY` | empty string | Bearer token for the OpenAI inference provider and for OpenAI-compatible embeddings (the `openai` alias and the built-in default) when `JINA_API_KEY` is unset; enables the OpenAI inference provider (default model `gpt-6-luna`) for LLM-assisted features when usable |
 | `RERANK_TOP_K` | `5` | Number of top results after reranking |
 
-
-
 Remote OpenAI example:
-
-
 
 ```bash
 
@@ -365,17 +308,10 @@ uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embed
 
 ```
 
-
-
 The `openai` alias resolves to `{OPENAI_BASE_URL}/embeddings` and uses the
-
 same `OPENAI_BASE_URL` and `OPENAI_API_KEY` as the OpenAI inference provider
-
 (`INFERENCE_PROVIDER=openai`, or `auto` with a usable key), so one gateway
-
 and one key serve both embeddings and LLM-assisted features. For a gateway:
-
-
 
 ```bash
 
@@ -394,16 +330,9 @@ export INFERENCE_PROVIDER=openai
 export INFERENCE_MODEL=gpt-6-luna
 
 ```
-
-
-
 Note the official OpenAI embeddings API requires `EMBEDDINGS_MODEL` (it has
-
 no server-side default); pass e.g. `text-embedding-3-small`.
-
-
 Jina embeddings (preferred remote path):
-
 
 ```bash
 
@@ -417,31 +346,17 @@ export EMBEDDINGS_DIM=768
 
 ```
 
-
 `JINA_API_KEY` is used as the bearer token (required; the
-
 OpenAI key is never sent to a custom endpoint) for an explicitly
-
 configured full-URL endpoint; endpoint resolution order is config/CLI
+> `EMBEDDINGS_URL` (including the `openai` alias) > the OpenAI-compatible endpoint derived from `OPENAI_BASE_URL` (or the default OpenAI API) when the effective inference backend is OpenAI > local CTranslate2.
 
-> `EMBEDDINGS_URL` (including the `openai` alias) > the OpenAI-compatible
-
-endpoint derived from `OPENAI_BASE_URL` (or the default OpenAI API) when
-
-the effective inference backend is OpenAI > local CTranslate2. The
-
-bearer token follows the endpoint: an explicitly configured
-
-full-URL endpoint requires `JINA_API_KEY` (the OpenAI key is never sent
-
+The bearer token follows the endpoint: an explicitly configured full-URL endpoint requires `JINA_API_KEY` (the OpenAI key is never sent
 to it); the `openai` alias and the built-in default use `JINA_API_KEY`
-
 when set (a separate token for embeddings), else `OPENAI_API_KEY`.
 
 Jina's `/v1/embeddings` API is OpenAI-compatible, so no other
-
 configuration is required.
-
 or as a one-command profile (no local models at all):
 
 ```bash
@@ -454,16 +369,10 @@ uvx easy-searxng-mcp-server --profile cloud
 
 ```
 
-
 or set `PROFILE=cloud`. The `cloud` profile presets `INFERENCE_PROVIDER=openai`, `INFERENCE_MODEL=gpt-6-luna`, `EMBEDDINGS_URL=https://api.jina.ai/v1/embeddings`, `EMBEDDINGS_MODEL=jina-embeddings-v5.1-omni-nano`, `EMBEDDINGS_DIM=768`, and `ASR_PROVIDER=openai`; provider keys stay in the environment (`OPENAI_API_KEY`, `JINA_API_KEY` - required for the profile's Jina embeddings endpoint - plus the STT keys) - the profile bakes no secrets, and the post-install script skips model downloads for `cloud`. See [Cloud speech-to-text](#cloud-speech-to-text-asr_provider).
 
-
-
 For another OpenAI-compatible server, either a base URL or a full embeddings
-
 path works; the client does not append `/embeddings` twice:
-
-
 
 ```bash
 
@@ -475,21 +384,13 @@ uvx --from "easy-searxng-mcp-server[embeddings]" easy-searxng-mcp-server --embed
 
 ```
 
-
-
 For compatibility with earlier releases, configuring `EMBEDDINGS_URL` also
-
 enables remote reranking without `--smart`. Local reranking requires `--smart`.
 
 If embedding or reranking fails, the adapter logs a warning and returns the
-
 original SearXNG ranking.
 
-
-
 ### Examples
-
-
 
 **Embedded SearXNG with stdio transport (recommended for local use):**
 
@@ -559,8 +460,6 @@ export SEARXNG_URL="http://your-searxng-instance:8080"
 
 ```
 
-
-
 Or with explicit URL:
 
 ```bash
@@ -569,11 +468,7 @@ Or with explicit URL:
 
 ```
 
-
-
 ### Environment Variables
-
-
 
 | Variable | Description |
 | :--- | :--- |
@@ -601,27 +496,17 @@ Or with explicit URL:
 | `REWIND_API_KEY` | unset | Bearer token for `ASR_PROVIDER=rewind`. Never used for any other provider. |
 | `OPENROUTER_API_KEY` | unset | Bearer token for `ASR_PROVIDER=openrouter`. Never used for any other provider. |
 
-
-
 > When a profile is selected (default: `lite`), the profile's inference model
 > overrides these variables unless the matching CLI option is given explicitly
 > (precedence: CLI > profile > environment > built-in default).
 
-
-
 ### Unified Search API (Tavily / Brave / Exa)
 
 The server exposes a generic, provider-agnostic search API that consolidates
-
 equivalent functionality across [Tavily](https://tavily.com/),
-
 [Brave Search](https://brave.com/search/api/), and [Exa](https://exa.ai/).
-
 Similar endpoints are unified under a single MCP tool, with automatic provider
-
 selection based on configured API keys.
-
-
 
 #### Provider environment variables
 
@@ -634,14 +519,9 @@ selection based on configured API keys.
 
 
 Set at least one of these to enable the corresponding provider. When multiple
-
 keys are configured, the router auto-selects the first available provider that
-
 supports the requested operation. Pass `provider` in the tool arguments to force
-
 a specific backend.
-
-
 
 #### Unified MCP tools
 
@@ -741,11 +621,7 @@ a specific backend.
 
 ```
 
-
-
 Returns a `task_id`; poll with `unified_research_status`:
-
-
 
 ```json
 
@@ -841,11 +717,7 @@ Or provide URLs for context extraction:
 
 ```
 
-
-
 **Legal & public records (Exa only):**
-
-
 
 ```json
 
@@ -869,11 +741,7 @@ Or provide URLs for context extraction:
 
 ```
 
-
-
 **Page extraction (Tavily.extract = Exa.contents):**
-
-
 
 ```json
 
@@ -897,11 +765,7 @@ Or provide URLs for context extraction:
 
 ```
 
-
-
 **Question answering (Brave.answers = Exa.answer):**
-
-
 
 ```json
 
@@ -925,8 +789,6 @@ Or provide URLs for context extraction:
 
 ```
 
-
-
 #### Provider capability matrix
 
 | Capability | Tavily | Brave | Exa | SearXNG (LLM-assisted) |
@@ -947,48 +809,26 @@ Or provide URLs for context extraction:
 
 #### Implementation notes
 
-
-
 - **Provider auto-selection**: When `provider` is omitted or `"auto"`, the router
-
   selects the first available provider (by API key) that supports the requested
-
   operation, in the order: Tavily → Brave → Exa.
-
 - **Exa deep-search**: Exa does not have a separate deep-search endpoint; the
-
   router maps `unified_research` to Exa's `/search` with `type=neural` and
-
   `useAutoprompt=true`, which is Exa's deep research mode.
-
 - **Brave llm-context**: Maps to Brave's `GET /llm/context` endpoint, returning
-
   rich, citation-ready context for an LLM.
-
 - **Exa legal/news**: Maps to Exa's `/search` with `type=legal` or `type=news`
-
   respectively.
-
-
 
 ### SearXNG LLM Assistance
 
-
-
 SearXNG does not natively support crawl, map, research, research_status,
-
 highlights, or legal. These capabilities are provided through LLM assistance.
-
 The inference backend is selected once per process: when `OPENAI_API_KEY` is
-
 set and usable, LLM assistance runs on OpenAI Chat Completions (default model
-
 `gpt-6-luna`; see the backend selection notes below). Otherwise the local
-
 CTranslate2-quantized inference model is used, selected per profile
-
 (see `--profile`):
-
 
 | Profile | Inference model (from profile-model-matrix) |
 | :--- | :--- |
@@ -1005,51 +845,28 @@ The backend is resolved at first use, once per process (see
 
 
 - `auto` (default): when `OPENAI_API_KEY` is set, probe with a cached
-
   1-token chat-completion (`POST {OPENAI_BASE_URL}/chat/completions`
-
   with `max_completion_tokens=1` against `INFERENCE_MODEL`);
-
   on success use OpenAI, otherwise fall back to the local model with a
-
   stderr warning naming the probe failure. The single call validates
-
   authentication, model access, and the route in one shot (some
-
   gateways expose no single-model `/models/{model}` route), and the
-
   result is cached for the lifetime of the process.
-
 - `openai`: force OpenAI. The probe still runs and a warning is logged on
-
   failure, but calls go to OpenAI so configuration errors surface loudly
-
   instead of being masked by a local fallback.
-
 - `local`: force the local CTranslate2 model.
 
-
 Override the model with `INFERENCE_MODEL` (interpreted per active backend; default `gpt-6-luna`) and
-
 the endpoint with `OPENAI_BASE_URL` (default `https://api.openai.com/v1`;
-
 useful for OpenAI-compatible gateways). The same `OPENAI_BASE_URL` and
-
 `OPENAI_API_KEY` are shared with the `EMBEDDINGS_URL=openai` embeddings
-
 path. Both paths send a browser `User-Agent` by default (override with
-
 `OPENAI_USER_AGENT`); some gateways/WAFs ban the default library
-
 signature. Sampling parameters are left to the
-
 server-side model defaults unless a call site sets them explicitly. The
-
 OpenAI path uses only the standard library; the `[llm]` extra is required
-
 for the local fallback.
-
-
 
 | Capability | How the inference LLM helps |
 | :--- | :--- |
@@ -1060,8 +877,6 @@ for the local fallback.
 | highlights | Searches/fetches content, then LLM extracts key insights with citations |
 | legal | Searches legal domains, then LLM summarizes findings with case/statute citations |
 
-
-
 Install:
 
 ```bash
@@ -1069,8 +884,6 @@ Install:
 pip install 'easy-searxng-mcp-server[llm]'
 
 ```
-
-
 
 Or via uvx:
 
@@ -1080,14 +893,10 @@ uvx --from "easy-searxng-mcp-server[llm]" easy-searxng-mcp-server
 
 ```
 
-
-
 When the local backend is active, the model is downloaded from Hugging Face on first use and cached locally.
 
 Set `INFERENCE_MODEL` to override the model on either backend (interpreted per active backend). All LLM-assisted
-
 capabilities gracefully degrade (return partial results or raise
-
 `SearchError`) if the inference model is unavailable.
 
 
@@ -1125,17 +934,12 @@ capabilities gracefully degrade (return partial results or raise
 On machines with a GPU visible but no CUDA 12 runtime libraries
 
 > (e.g. missing `cublas64_12.dll`), `device=auto` logs a stderr warning and
-
 > falls back to CPU automatically; set `INFERENCE_DEVICE=cuda` or `cpu` to
-
 > control the backend explicitly.
-
 >
 
 > All three profiles pass end-to-end transcription and inference checks
-
 > (the lite profile is the fastest; the ultra profile needs ~6GB of
-
 > model downloads and is the slowest to decode).
 
 
@@ -1145,24 +949,15 @@ On machines with a GPU visible but no CUDA 12 runtime libraries
 
 
 When result crawling is enabled, the server uses
-
 [Trafilatura](https://pypi.org/project/trafilatura/) to extract the main text
-
 from HTML pages. [Xberg](https://pypi.org/project/xberg/) is the
-
 fallback document-intelligence engine and converts supported non-HTML documents
-
 when the `xberg` extra is installed. BeautifulSoup remains a final HTML fallback.
 
 Responses that cannot be converted return the search snippet without failing
-
 the overall search.
 
-
-
 The following Xberg format extras are available:
-
-
 
 | Extra | Installation | Description |
 | :--- | :--- | :--- |
@@ -1181,8 +976,6 @@ pip install 'easy-searxng-mcp-server[all-formats]'
 
 ```
 
-
-
 Or via uvx:
 
 ```bash
@@ -1191,23 +984,13 @@ uvx --from "easy-searxng-mcp-server[all-formats]" easy-searxng-mcp-server
 
 ```
 
-
-
 Audio/video transcription uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) running an int8 ONNX export for automatic speech recognition (ASR), selected by the active profile (lite: X-ASR zipformer int8, ~176MB; pro: Parakeet TDT 0.6b ultra int8, ~672MB; ultra: Whisper large-v3 int8, ~1.8GB; override with `--asr-model`/`ASR_MODEL`) — no PyTorch or NeMo toolkit required. Video files (MP4, AVI, MOV, MKV, WebM) are processed by extracting the audio track with [MoviePy](https://github.com/Zulko/moviepy) before transcription, following the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Audio transcription runs fully offline once the ASR model is present. The model is resolved in order: (1) a locally cached directory via `SHERPA_ASR_MODEL_DIR`, (2) the profile-appropriate bundled `models/models--...` directory, which is downloaded by the post-install script or, on first use, at runtime from Hugging Face — so the first transcription may require network access. Supported languages depend on the selected model (X-ASR is zh-en; Whisper large-v3 is multilingual and auto-detects the input language), and sherpa-onnx resamples input audio to 16kHz internally. Video audio is extracted as 16kHz mono WAV (ffmpeg when available, MoviePy fallback with automatic downmix).
-
-
 
 #### Speaker diarization
 
-
-
 Transcription can additionally label **who spoke when** (speaker
-
 diarization). It is opt-in because it adds a one-time ~34MB model
-
 download and extra processing per file:
-
-
 
 ```bash
 
@@ -1223,51 +1006,28 @@ set SHERPA_ASR_NUM_SPEAKERS=2
 
 ```
 
-
-
 Diarization combines the [pyannote segmentation 3.0 ONNX export]
-
 (https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0)
-
 (speech regions) with the 3D-Speaker CAM++ speaker embedding model (200k
-
 speakers, trained on Chinese + English speech) from the
-
 [welcomyou/campplus-3dspeaker-200k-onnx repo]
-
 (https://huggingface.co/welcomyou/campplus-3dspeaker-200k-onnx) (per-region
-
 speaker vectors, clustered with sherpa-onnx FastClustering). The default
-
 embedding model is a raw ONNX export, so before first use the server
-
 appends the metadata records sherpa-onnx requires to identify it (an
-
 idempotent, append-only in-place edit; models that already carry
-
 metadata are left untouched). Both are
-
 resolved in order: (1) exact file paths via `SHERPA_ASR_DIARIZE_SEGMENTATION_MODEL`
-
 and `SHERPA_ASR_DIARIZE_EMBEDDING_MODEL`, (2) directory overrides via
-
 `SHERPA_ASR_DIARIZE_SEGMENTATION_DIR` / `SHERPA_ASR_DIARIZE_EMBEDDING_DIR`,
-
 (3) the bundled `models/models--csukuangfj--...` directories, which the
-
 post-install script downloads or which download on first use at runtime.
 
 The source repos and file names are configurable as well (see
-
 [Model selection](#model-selection-cli-options-and-environment-variables)).
 
-
-
 When enabled, transcripts are rendered as speaker turns using the ASR
-
 model's token-level timestamps:
-
-
 
 ```text
 
@@ -1279,45 +1039,25 @@ model's token-level timestamps:
 
 ```
 
-
-
 If the ASR result carries no token timestamps, the output falls back to
-
 the plain transcript followed by a `Speaker timeline:` section with the
-
 detected speech regions, so diarization never loses the transcript text.
 
 Diarization also applies to YouTube/Dailymotion fallback transcription
-
 and works with audio or video input; input at a non-16kHz sample rate is
-
 resampled (ffmpeg when available, linear interpolation otherwise) because
-
 the diarization pipeline, unlike the ASR model, does not resample
-
 internally.
-
-
 
 #### Model selection (CLI options and environment variables)
 
-
-
 The speech transcription, speaker segmentation, and speaker
-
 recognition (embedding) models can be swapped without code changes.
-
 Every setting is available both as a command-line option (highest
-
 precedence) and as an environment variable; unset values fall back to
-
 the environment and then to the built-in defaults. Custom Hugging Face
-
 repos are downloaded on first use into their own
-
 `models/models--<owner>--<name>` cache directory.
-
-
 
 | Purpose | CLI option | Environment variable | Default |
 | --- | --- | --- | --- |
@@ -1342,10 +1082,7 @@ The transcription backend is selected with `--asr-model-type` (`transducer` | `n
 
 
 For example, to run transcription with a different Parakeet export and
-
 diarize with a NeMo TitaNet embedding:
-
-
 
 ```bash
 
@@ -1359,33 +1096,19 @@ easy-searxng-mcp-server --searxng-url auto \
 
 ```
 
-
-
 Local files take precedence over downloads: point
-
 `--diarize-segmentation-model` / `--diarize-embedding-model` at an `.onnx`
-
 file (or `--asr-model-dir` / `--diarize-*-dir` at a directory) to run
-
 fully offline without touching Hugging Face. Transcription model repos
-
 are downloaded with encoder/decoder/joiner/tokens glob patterns (cohere-encoder/cohere-decoder for the Cohere backend, large-v3-encoder.int8/large-v3-decoder.int8/large-v3-tokens for the Whisper backend), so
-
 both int8 and fp32 exports work; local directories are also located
-
 by glob, keeping fp32 and int8 layouts interchangeable.
 
 Verified (2027-01-01): the ultra profile's Whisper large-v3 ASR model downloads (int8 exports, ~1.8GB) and transcribes correctly with sherpa-onnx 2.0.4 - both bundled test utterances matched the reference transcripts exactly (case-insensitive). The lite (X-ASR) and pro (Parakeet TDT Ultra) profiles transcribe correctly as well.
 
-
-
-
-
 #### Cloud speech-to-text (ASR_PROVIDER)
 
-
 Instead of the local sherpa-onnx backends, transcription can be served by a cloud STT provider selected with `ASR_PROVIDER` (CLI: `--asr-provider`; env: `ASR_PROVIDER`):
-
 
 | Provider | Default endpoint | Auth | Default model |
 | --- | --- | --- | --- |
@@ -1396,43 +1119,27 @@ Instead of the local sherpa-onnx backends, transcription can be served by a clou
 
 `ASR_MODEL` overrides the model id for cloud providers; blank keeps the provider default. `STT_TRANSCRIBE_URL` overrides the endpoint (used as-is).
 
-
 Local backends: `ASR_PROVIDER=lite|pro|ultra` force the sherpa-onnx preset of that profile (repo + model type), independent of the `--profile` selection; `local` is an alias for the `pro` preset. When a local provider is selected (flag or env), `ASR_MODEL` (or `--asr-model`) is interpreted as a Hugging Face repo slug outranking the preset repo (CLI wins over the env var); local backends need no API keys. Unset `ASR_PROVIDER` keeps the classic profile/environment resolution: the selected profile pins the ASR repo and model type (`SHERPA_ASR_MODEL_DIR` and `SHERPA_ASR_LANGUAGE` are still honored). `ASR_PROVIDER` from the environment pins the local backend preset, outranking the profile's ASR selection. A stale `SHERPA_ASR_MODEL_REPO` in the environment is no longer read; a one-time migration warning is printed at startup.
-
 
 Key isolation (do not leak API keys):
 
-
 - `openai` sends `OPENAI_API_KEY` to the default endpoint only when `STT_API_KEY` is not set. `STT_API_KEY` is used for the default (or `openai` alias) endpoint when set (a separate token for transcription); a custom `STT_TRANSCRIBE_URL` requires `STT_API_KEY` - the OpenAI key is never sent to a custom endpoint.
-
 - `elevenlabs` / `rewind` / `openrouter` use `STT_API_KEY` if set, else their own key.
-
 - `STT_API_KEY` is the only key that may be used with any STT endpoint, and it is never sent to the OpenAI chat endpoint.
-
 
 Notes:
 
-
 - Speaker diarization is local-only; the cloud path logs a warning and continues without speaker labels (`SHERPA_ASR_DIARIZE=1` applies to the local backends).
-
 - Video files are reduced to audio the same way as the local path; audio containers are uploaded as-is.
-
 - The cloud path needs no sherpa-onnx installation and no model downloads.
-
 - Uploads use the `requests` package (a core dependency).
 
 
 ### YouTube and Dailymotion video transcription
 
-
-
 When crawling a search result whose URL points to a YouTube or Dailymotion video, the server retrieves the video transcript instead of the page HTML. YouTube transcripts are fetched with [youtube-transcript-api](https://pypi.org/project/youtube-transcript-api/) (no API key or headless browser required), falling back to downloading the audio with [yt-dlp](https://pypi.org/project/yt-dlp/) and transcribing it with the configured speech backend (sherpa-onnx by default, or a cloud provider when `ASR_PROVIDER` is set). Dailymotion transcripts use [dailymotionx](https://pypi.org/project/dailymotionx/) where available, with dailymotionx + configured speech backend fallback.
 
-
-
 This follows the pattern from [mcp-youtube-transcript](https://github.com/jkawamoto/mcp-youtube-transcript). Install the `video-platforms` (or `all-formats`) extra to enable it:
-
-
 
 ```bash
 
@@ -1440,55 +1147,30 @@ pip install 'easy-searxng-mcp-server[video-platforms]'
 
 ```
 
-
-
 Supported YouTube URL forms: `youtube.com/watch?v=ID`, `youtu.be/ID`, `youtube.com/embed/ID`, `youtube.com/v/ID`.
 
 Supported Dailymotion URL forms: `dailymotion.com/video/ID`, `dai.ly/ID`.
 
-
-
 ## Dependencies
 
-
-
 - Python 3.8+
-
 - `searxng` - Core SearXNG client and MCP server
-
 - `uvicorn`, `starlette`, `sse-starlette`, `anyio` - Streamable HTTP transport
-
 - `flask`, `waitress` - Web server for embedded mode
-
 - `aiohttp` - Asynchronous HTTP fetching for the SearX adapter
-
 - `trafilatura` - Main-text extraction from crawled HTML
-
 - `beautifulsoup4` - Final fallback for HTML extraction
-
 - `xberg` (optional) - Document-intelligence conversion for documents and HTML (134+ formats)
-
 - `sherpa-onnx` (optional) - Offline ONNX speech recognition (profile-selectable: X-ASR zh-en for lite, Parakeet TDT Ultra for pro, Whisper large-v3 for ultra) for audio/video transcription, plus speaker diarization
-
 - `moviepy` (optional) - Video audio track extraction for video transcription
-
 - `youtube-transcript-api` (optional) - YouTube transcript retrieval without an API key
-
 - `yt-dlp` (optional) - Audio/video downloader used as YouTube/Dailymotion fallback
-
 - `dailymotionx` (optional) - Dailymotion video downloader used as fallback (Python 3.10+)
-
 - `ctranslate2`, `huggingface-hub`, `transformers` (optional) - Local smart embeddings
-
 - `pydantic` - Data validation
-
 - `pyyaml`, `platformdirs` - Configuration
-
 - `mcp-utils`, `strif`, `queuelib` - MCP and queue utilities
-
 - `requests` - HTTP for the cloud STT providers (multipart upload / JSON)
-
-
 
 Install with:
 
@@ -1498,43 +1180,24 @@ pip install -r requirements.txt
 
 ```
 
-
-
 ## MCP Tools
-
-
 
 ### `web_search`
 
-
-
 Performs a web search using SearXNG with customizable parameters.
-
-
 
 **Parameters:**
 
 - `query` (required): Search query string
-
 - `categories`: Search categories (e.g., `["general", "news"]`)
-
 - `engines`: Search engines (e.g., `["google", "bing", "duckduckgo"]`)
-
 - `language`: Language code (default: `"auto"`)
-
 - `max_results`: Maximum results (default: 5, range: 1-50)
-
 - `time_range`: Time filter (`day`, `week`, `month`, `year`, `all`)
-
 - `safe_search`: Safe search level (0=normal, 1=moderate, 2=strict)
-
-
 
 ## Development
 
-
-
 The project follows PEP 8 guidelines and the RealPython project layout
-
 with source code in the `src` directory.
 
