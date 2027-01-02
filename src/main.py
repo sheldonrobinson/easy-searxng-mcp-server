@@ -2140,10 +2140,10 @@ def main() -> None:
         async def _run_stdio():
             try:
                 async with stdio_server() as (read_stream, write_stream):
-                    # Legacy probes (server/discover without the 2026-07-28
-                    # envelope, sent before initialize) must not overtake the
-                    # initialize response on the wire; buffer envelope-free
-                    # pre-initialize requests until initialize passes.
+                    # Pre-initialize probes (server/discover sent ahead of
+                    # initialize, enveloped or not) must not overtake the
+                    # initialize response on the wire; buffer all pre-
+                    # initialize requests until initialize passes.
                     read_stream = buffer_pre_initialize_requests(read_stream)
                     await mcp_server.run(
                         read_stream,

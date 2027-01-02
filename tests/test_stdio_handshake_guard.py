@@ -2,11 +2,19 @@
 
 Legacy MCP stdio clients (goose/rmcp, Warp) pipeline ``server/discover``
 (id 0) *before* ``initialize`` (id 1) and dispatch responses in receive
-order. The guard in ``common.handshake_guard`` buffers envelope-free
-pre-initialize requests until ``initialize`` has been forwarded, so the
-initialize response is always written first on the stdio wire; otherwise
-the client aborts the handshake with "conflict initialized response id:
-expected 1, got 0" (upstream report: warpdotdev/warp#16960).
+order. The guard in ``common.handshake_guard`` buffers pre-initialize
+requests until ``initialize`` has been forwarded, so the initialize
+response is always written first on the stdio wire; otherwise the client
+aborts the handshake with "conflict initialized response id: expected 1,
+got 0" (upstream report: warpdotdev/warp#16960).
+
+goose/rmcp sends its discover probe WITH the 2026-07-28 ``_meta``
+envelope, so the guard buffers envelope-carrying requests too — the
+connection negotiates the legacy era (initialize is forwarded first) and
+the enveloped probe is answered with ``-32600`` INVALID_REQUEST *after*
+the initialize response, which rmcp tolerates. A peer that never sends
+``initialize`` (a pure 2026-07-28 probe) pays one hold timeout, after
+which the probe is answered as a modern-era request.
 
 On legacy-era connections the SDK answers ``server/discover`` with a
 ``-32601`` "Method not found" by design (the monolith validation ladder
@@ -34,7 +42,7 @@ MODERN_PROTOCOL_VERSION = "2026-07-28"
 PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion"
 CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
 METHOD_NOT_FOUND = -32601
-INVALID_PARAMS = -32602
+INVALID_REQUEST = -32600
 
 INITIALIZE_PARAMS = {
     "protocolVersion": "2025-06-18",
@@ -64,6 +72,19 @@ def _request(request_id, method, params):
         id=request_id,
         method=method,
         params=params,
+    )
+
+
+def _enveloped(request_id, method):
+    return _request(
+        request_id,
+        method,
+        {
+            "_meta": {
+                PROTOCOL_VERSION_META: MODERN_PROTOCOL_VERSION,
+                CLIENT_CAPABILITIES_META: {},
+            }
+        },
     )
 
 
@@ -119,6 +140,44 @@ class StdioHandshakeGuardTests(IsolatedAsyncioTestCase):
                 finally:
                     task_group.cancel_scope.cancel()
 
+    async def test_enveloped_discover_does_not_overtake_initialize(self):
+        async with create_client_server_memory_streams() as (
+            client_streams,
+            server_streams,
+        ):
+            client_read, client_write = client_streams
+            konnek, guarded_read, server_write = await self._start_guarded_server(
+                server_streams
+            )
+            async with anyio.create_task_group() as task_group:
+                task_group.start_soon(
+                    konnek.server.run,
+                    guarded_read,
+                    server_write,
+                    konnek.server.create_initialization_options(),
+                )
+                try:
+                    # goose/rmcp sends its discover probe WITH the
+                    # 2026-07-28 envelope, pipelined ahead of initialize.
+                    # The initialize response must still be written first;
+                    # the envelope is rejected on the legacy connection
+                    # AFTER initialize, which rmcp tolerates.
+                    await client_write.send(
+                        SessionMessage(_enveloped(0, "server/discover"))
+                    )
+                    await client_write.send(
+                        SessionMessage(_request(1, "initialize", INITIALIZE_PARAMS))
+                    )
+                    first = await _receive(client_read, 5.0)
+                    second = await _receive(client_read, 5.0)
+                    self.assertIsInstance(first.message, mcp_types.JSONRPCResponse)
+                    self.assertEqual(first.message.id, 1)
+                    self.assertIsInstance(second.message, mcp_types.JSONRPCError)
+                    self.assertEqual(second.message.id, 0)
+                    self.assertEqual(second.message.error.code, INVALID_REQUEST)
+                finally:
+                    task_group.cancel_scope.cancel()
+
     async def test_pipelined_requests_do_not_overtake_initialize(self):
         async with create_client_server_memory_streams() as (
             client_streams,
@@ -155,47 +214,6 @@ class StdioHandshakeGuardTests(IsolatedAsyncioTestCase):
                 finally:
                     task_group.cancel_scope.cancel()
 
-    async def test_modern_envelope_discover_is_answered_immediately(self):
-        async with create_client_server_memory_streams() as (
-            client_streams,
-            server_streams,
-        ):
-            client_read, client_write = client_streams
-            konnek, guarded_read, server_write = await self._start_guarded_server(
-                server_streams
-            )
-            async with anyio.create_task_group() as task_group:
-                task_group.start_soon(
-                    konnek.server.run,
-                    guarded_read,
-                    server_write,
-                    konnek.server.create_initialization_options(),
-                )
-                try:
-                    # A 2026-07-28 envelope must not be held up by the
-                    # legacy guard (its fallback hold is what it is; receive
-                    # within 1s proves it was not buffered).
-                    await client_write.send(
-                        SessionMessage(
-                            _request(
-                                0,
-                                "server/discover",
-                                {
-                                    "_meta": {
-                                        PROTOCOL_VERSION_META: MODERN_PROTOCOL_VERSION,
-                                        CLIENT_CAPABILITIES_META: {},
-                                    }
-                                },
-                            )
-                        )
-                    )
-                    response = await _receive(client_read, 1.0)
-                    self.assertEqual(response.message.id, 0)
-                    self.assertIsInstance(response.message, mcp_types.JSONRPCResponse)
-                    self.assertIn("supportedVersions", response.message.result)
-                finally:
-                    task_group.cancel_scope.cancel()
-
     async def test_probe_without_initialize_is_answered_after_timeout(self):
         async with create_client_server_memory_streams() as (
             client_streams,
@@ -223,6 +241,38 @@ class StdioHandshakeGuardTests(IsolatedAsyncioTestCase):
                     self.assertEqual(response.message.id, 0)
                     self.assertIsInstance(response.message, mcp_types.JSONRPCError)
                     self.assertEqual(response.message.error.code, METHOD_NOT_FOUND)
+                finally:
+                    task_group.cancel_scope.cancel()
+
+    async def test_enveloped_probe_without_initialize_is_answered_after_timeout(self):
+        async with create_client_server_memory_streams() as (
+            client_streams,
+            server_streams,
+        ):
+            client_read, client_write = client_streams
+            konnek, guarded_read, server_write = await self._start_guarded_server(
+                server_streams, hold_seconds=0.3
+            )
+            async with anyio.create_task_group() as task_group:
+                task_group.start_soon(
+                    konnek.server.run,
+                    guarded_read,
+                    server_write,
+                    konnek.server.create_initialization_options(),
+                )
+                try:
+                    # A pure 2026-07-28 probe (no initialize ever) is flushed
+                    # after the hold timeout and answered as the modern-era
+                    # request it is.
+                    await client_write.send(
+                        SessionMessage(_enveloped(0, "server/discover"))
+                    )
+                    response = await _receive(client_read, 5.0)
+                    self.assertEqual(response.message.id, 0)
+                    self.assertIsInstance(
+                        response.message, mcp_types.JSONRPCResponse
+                    )
+                    self.assertIn("supportedVersions", response.message.result)
                 finally:
                     task_group.cancel_scope.cancel()
 

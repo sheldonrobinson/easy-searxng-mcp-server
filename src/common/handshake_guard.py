@@ -19,28 +19,30 @@ protocol revisions, before any registered handler runs. Pinning ``mcp`` is
 therefore not a viable fix.
 
 This module makes the order deterministic again for the stdio transport by
-buffering envelope-free JSON-RPC *requests* (everything except
-``initialize`` itself; note ``notifications/*`` pass through, they produce
-no responses) until ``initialize`` has been forwarded, the connection ends,
-or a short hold timeout elapses. The initialize response is always written
-first on a legacy connection. Requests carrying the 2026-07-28 per-request
-``_meta`` envelope pass through untouched, so modern peers see no added
-latency -- they never carry ``initialize`` and dispatch by id, not receive
-order. Once ``initialize`` has been forwarded (or one hold timeout has
-elapsed without it), all further requests pass through immediately.
+buffering ALL JSON-RPC *requests* (everything except ``initialize`` itself;
+note ``notifications/*`` pass through, they produce no responses) until
+``initialize`` has been forwarded, the connection ends, or a short hold
+timeout elapses. The initialize response is always written first on the
+wire. Requests carrying the 2026-07-28 per-request ``_meta`` envelope are
+buffered too: the goose/rmcp client pipelines an *enveloped*
+``server/discover`` probe ahead of ``initialize`` and aborts the handshake
+when any response reaches the wire first ("conflict initialized response
+id: expected 1, got 0"), even a perfectly valid modern-era answer.
+Forwarding ``initialize`` first makes the SDK negotiate the legacy era;
+the enveloped probe is then answered with an INVALID_REQUEST-style error
+AFTER the initialize response, which rmcp tolerates. A peer that never
+sends ``initialize`` (a pure 2026-07-28 probe) pays one hold timeout,
+after which buffering is disabled and its request is answered as before.
 
 The hold timeout exists for peers that probe ``server/discover`` and wait
 for its answer before sending ``initialize``; without it the buffer would
 deadlock (probe held, initialize never sent). Two seconds is far above the
-sub-millisecond latency of pipelined writes; peers that wait for the probe
-pay it once, not per request.
+sub-millisecond latency of pipelined writes; probe-and-wait peers pay it
+once, not per request.
 """
 
 import anyio
 from mcp import types as mcp_types
-
-PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion"
-"""Spec-reserved ``_meta`` key that only exists on 2026-07-28 envelopes."""
 
 DEFAULT_HOLD_SECONDS = 2.0
 """How long a buffered pre-initialize request may wait for ``initialize``.
@@ -50,24 +52,6 @@ back, so the initialize request arrives within milliseconds; two seconds is
 a generous ceiling that only non-pipelining, non-initializing peers ever pay
 (and only once per connection, after which buffering is disabled).
 """
-
-
-def _meta_of(params):
-    """Extract the ``_meta`` mapping from a (possibly validated) params value."""
-    if params is None:
-        return None
-    if isinstance(params, dict):
-        return params.get("_meta")
-    return getattr(params, "meta", None)  # validated RequestParams (alias '_meta')
-
-
-def carries_modern_envelope(params) -> bool:
-    """Whether the request carries the 2026-07-28 per-request envelope."""
-    meta = _meta_of(params)
-    try:
-        return isinstance(meta, dict) and PROTOCOL_VERSION_META in meta
-    except TypeError:  # pragma: no cover - defensive against exotic mapping types
-        return False
 
 
 _EOF = object()
@@ -83,7 +67,7 @@ def _as_request(item):
 
 class PreInitializeRequestBuffer:
     """Read-stream proxy over stdio that forwards ``initialize`` ahead of
-    envelope-free pre-initialize requests.
+    pre-initialize requests.
 
     Applied by the stdio transport before the MCP server consumes the read
     stream. Duck-compatible with the SDK's ``ContextReceiveStream``: it
@@ -120,7 +104,9 @@ class PreInitializeRequestBuffer:
         request = _as_request(item)
         if request is None or request.method == "initialize":
             return False
-        return not carries_modern_envelope(request.params)
+        # Envelope or not: ANY pre-initialize request must not reach the
+        # wire before initialize (see the module docstring).
+        return True
 
     async def _flush(self):
         buffered, self._buffer = self._buffer, []
@@ -180,7 +166,7 @@ class PreInitializeRequestBuffer:
 
 
 def buffer_pre_initialize_requests(stream, hold_seconds: float = DEFAULT_HOLD_SECONDS):
-    """Buffer envelope-free pre-initialize requests on a stdio read stream.
+    """Buffer pre-initialize requests on a stdio read stream.
 
     See the module docstring for the rationale. ``hold_seconds`` controls how
     long a buffered request may wait for ``initialize`` before being flushed.
