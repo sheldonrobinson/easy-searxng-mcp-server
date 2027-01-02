@@ -369,7 +369,9 @@ uvx easy-searxng-mcp-server --profile cloud
 
 ```
 
-or set `PROFILE=cloud`. The `cloud` profile presets `INFERENCE_PROVIDER=openai`, `INFERENCE_MODEL=gpt-6-luna`, `EMBEDDINGS_URL=https://api.jina.ai/v1/embeddings`, `EMBEDDINGS_MODEL=jina-embeddings-v5.1-omni-nano`, `EMBEDDINGS_DIM=768`, and `ASR_PROVIDER=openai`; provider keys stay in the environment (`OPENAI_API_KEY`, `JINA_API_KEY` - required for the profile's Jina embeddings endpoint - plus the STT keys) - the profile bakes no secrets, and the post-install script skips model downloads for `cloud`. See [Cloud speech-to-text](#cloud-speech-to-text-asr_provider).
+or set `PROFILE=cloud`.
+
+The `cloud` profile presets `INFERENCE_PROVIDER=openai`, `INFERENCE_MODEL=gpt-6-luna`, `EMBEDDINGS_URL=https://api.jina.ai/v1/embeddings`, `EMBEDDINGS_MODEL=jina-embeddings-v5.1-omni-nano`, `EMBEDDINGS_DIM=768`, and `ASR_PROVIDER=openai`; provider keys stay in the environment (`OPENAI_API_KEY`, `JINA_API_KEY` - required for the profile's Jina embeddings endpoint - plus the STT keys) - the profile bakes no secrets, and the post-install script skips model downloads for `cloud`. See [Cloud speech-to-text](#cloud-speech-to-text-asr_provider).
 
 For another OpenAI-compatible server, either a base URL or a full embeddings
 path works; the client does not append `/embeddings` twice:
